@@ -212,6 +212,7 @@ pub struct Caption {
     pub line: u64,
     pub seq: u32,
     pub text: String,
+    pub queued_at: Instant,
 }
 
 #[derive(Default)]
@@ -648,6 +649,7 @@ fn send_segments(
                 line: row.id,
                 seq: row.seq,
                 text,
+                queued_at: Instant::now(),
             },
         );
         if !delivered {

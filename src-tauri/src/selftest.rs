@@ -221,7 +221,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
     let model_id = std::env::var("MARSWIND_SELFTEST_MODEL")
         .unwrap_or_else(|_| catalog::recommended_asr(crate::models::total_memory_bytes()).into());
-    let model_path = store.installed_path(&model_id).map_err(|e| e.to_string())?;
+    let model_path = benchmark_model_path(&store, &model_id, "MARSWIND_SELFTEST_ASR_MODEL_PATH")?;
     let vad_model_path = store
         .installed_path(catalog::VAD_MODEL_ID)
         .map_err(|e| e.to_string())?;
@@ -325,18 +325,24 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
         });
     }
 
-    audio
+    let capture_started = Instant::now();
+    let format = audio
         .start(app.clone(), &source)
         .map_err(|e| e.to_string())?;
+    println!(
+        "SELFTEST capture startup start_ms={} sample_rate={} channels={}",
+        capture_started.elapsed().as_millis(),
+        format.sample_rate,
+        format.channels
+    );
 
     if with_translation {
         let translation = app.state::<TranslationEngine>();
         let mt_model_id = std::env::var("MARSWIND_SELFTEST_MT_MODEL").unwrap_or_else(|_| {
             catalog::recommended_mt(crate::models::total_memory_bytes()).into()
         });
-        let mt_model_path = store
-            .installed_path(&mt_model_id)
-            .map_err(|e| e.to_string())?;
+        let mt_model_path =
+            benchmark_model_path(&store, &mt_model_id, "MARSWIND_SELFTEST_MT_MODEL_PATH")?;
         let target_code =
             std::env::var("MARSWIND_SELFTEST_TARGET").unwrap_or_else(|_| "ru".to_string());
         let target = *language::find(&target_code)
@@ -464,6 +470,19 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
     println!("SELFTEST PASS");
     Ok(())
+}
+
+/// Benchmark compatible weights before deciding whether to add them to the
+/// model catalog. Normal sessions still use the verified model store.
+fn benchmark_model_path(store: &ModelStore, id: &str, variable: &str) -> Result<PathBuf, String> {
+    let Some(path) = std::env::var_os(variable).map(PathBuf::from) else {
+        return store.installed_path(id).map_err(|e| e.to_string());
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("{variable} must point to a model file"))
+    }
 }
 
 /// Starts the whole pipeline and then quits with all of it still running -

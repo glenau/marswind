@@ -73,7 +73,7 @@ def main():
 
     header = (
         f"{'LABEL':<10} {'CLIP':<20} {'WER':>7} {'CER':>7} {'chrF':>7} {'1st ASR':>8} {'1st sub':>8} "
-        f"{'refresh':>8} {'wait':>8} {'tail':>8} {'e2e 1st':>8} {'e2e all':>8} {'units':>6}"
+        f"{'refresh':>8} {'MT 1st':>8} {'tail':>8} {'e2e 1st':>8} {'e2e all':>8} {'units':>6}"
     )
     print(header)
     print("-" * len(header))

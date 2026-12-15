@@ -88,9 +88,10 @@ were roughly 0.17 s for Whisper and 0.31 s for translation. The Auto runs
 dropped 66 and 37 downstream blocks respectively, despite zero dropped
 samples at the capture callback.
 
-The CPU VAD also revisits the overlapping window. In the four final release
-comparisons its per-clip median was 113–172 ms, outside the Whisper inference
-timings in the table.
+The CPU VAD also revisits the overlapping window. Its time is outside the
+Whisper inference timings in the table. The native VAD log reports time
+accumulated since its model was loaded. The scorer takes the difference
+between successive entries to measure each pass.
 
 On the revised release build, a warm Auto pass of `fast-conversational`
 with the 256-block queue and 1,750 ms step reported zero losses. A cold Auto

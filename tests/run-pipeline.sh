@@ -12,7 +12,7 @@
 #
 # Usage: tests/run-pipeline.sh [--model ID] [--mt-model ID] [--runs N]
 #                              [--label NAME] [--out DIR] [--fixtures DIR]
-#                              [--asr-only] [name ...]
+#                              [--asr-only] [--profile] [name ...]
 
 set -uo pipefail
 
@@ -25,6 +25,7 @@ LABEL=run
 OUT=""
 FIXTURES=tests/fixtures
 MODE=pipeline
+PROFILE=0
 names=()
 
 while [ $# -gt 0 ]; do
@@ -36,6 +37,7 @@ while [ $# -gt 0 ]; do
 	--out) OUT=$2; shift 2 ;;
 	--fixtures) FIXTURES=$2; shift 2 ;;
 	--asr-only) MODE=asr; shift ;;
+	--profile) PROFILE=1; shift ;;
 	*) names+=("$1"); shift ;;
 	esac
 done
@@ -92,17 +94,22 @@ with wave.open(sys.argv[1]) as w:
 		result="$OUT/$LABEL-$name-$run"
 		log="$result.log"
 		# An earlier score for the same run must not survive a failed rerun.
-		rm -f -- "$result.json" "$result.detail" || exit 1
+		rm -f -- "$result.json" "$result.detail" "$result.profile" || exit 1
 		if [ -z "$seconds" ]; then
 			continue
 		fi
 		app_status=0
+		launcher=("$BIN")
+		if [ "$PROFILE" -eq 1 ]; then
+			launcher=(python3 tests/profile-pipeline.py "$result.profile" "$audio" "$BIN")
+		fi
 		MARSWIND_SELFTEST="$MODE:$seconds" \
 			MARSWIND_SELFTEST_MODEL="$MODEL" \
 			MARSWIND_SELFTEST_MT_MODEL="$MT_MODEL" \
 			MARSWIND_SELFTEST_PLAY="$audio" \
+			MARSWIND_SELFTEST_PROFILE="$PROFILE" \
 			MARSWIND_SELFTEST_HISTORY_DIR="${MARSWIND_SELFTEST_HISTORY_DIR:-$OUT/history}" \
-			"$BIN" >"$log" 2>&1 || app_status=$?
+			"${launcher[@]}" >"$log" 2>&1 || app_status=$?
 		if [ "$app_status" -ne 0 ] || ! grep -Fxq 'SELFTEST PASS' "$log"; then
 			echo "$name run $run: self-test failed (exit $app_status, see $log)" >&2
 			failures=$((failures + 1))

@@ -501,6 +501,10 @@ fn spawn_pump(
             let mut resampled: Vec<f32> = Vec::with_capacity(4096);
             let mut last_event = Instant::now();
             let mut pending_level = Level::default();
+            let profile = std::env::var("MARSWIND_SELFTEST_PROFILE").as_deref() == Ok("1");
+            let mut resample_calls = 0u64;
+            let mut resample_total = Duration::ZERO;
+            let mut resample_max = Duration::ZERO;
 
             while !stop.load(Ordering::Relaxed) {
                 let available = consumer.slots();
@@ -524,9 +528,16 @@ fn spawn_pump(
                 }
 
                 resampled.clear();
+                let resample_started = profile.then(Instant::now);
                 if let Err(e) = resampler.push(&staging, &mut resampled) {
                     log::error!("resampling failed, stopping pump: {e}");
                     break;
+                }
+                if let Some(started) = resample_started {
+                    let elapsed = started.elapsed();
+                    resample_calls += 1;
+                    resample_total += elapsed;
+                    resample_max = resample_max.max(elapsed);
                 }
                 if resampled.is_empty() {
                     continue;
@@ -553,6 +564,13 @@ fn spawn_pump(
                     pending_level = Level::default();
                     last_event = Instant::now();
                 }
+            }
+            if profile {
+                println!(
+                    "SELFTEST resample calls={resample_calls} total_us={} max_us={}",
+                    resample_total.as_micros(),
+                    resample_max.as_micros()
+                );
             }
             feed.close();
         })

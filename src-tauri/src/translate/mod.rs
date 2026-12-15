@@ -315,6 +315,12 @@ fn run(
         }
 
         let started = Instant::now();
+        log::debug!(
+            "translation queue_ms={} line={}.{}",
+            started.duration_since(caption.queued_at).as_millis(),
+            caption.line,
+            caption.seq
+        );
 
         // The pieces go straight to the UI as they arrive. Nothing is kept from
         // them: the finished translation below is what history and the

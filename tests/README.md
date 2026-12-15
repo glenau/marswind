@@ -75,6 +75,8 @@ it means anything.
 tests/run-pipeline.sh                          # every clip, one run each
 tests/run-pipeline.sh --runs 2 news-bulletin   # one clip, twice
 tests/run-pipeline.sh --label after --out /tmp/after
+RUST_LOG=info,marswind_lib::asr=debug,marswind_lib::translate=debug \
+  tests/run-pipeline.sh --profile --runs 3 --out /tmp/profile
 ```
 
 Same clips, same path, but translation runs too and one run scores everything at
@@ -97,13 +99,36 @@ Four of the timing columns need no reference at all, and are the ones to trust:
 |---|---|
 | `1st sub` | When the first translated word reached the screen, from the start of the clip |
 | `refresh` | How long the reader looks at one subtitle before the next arrives |
-| `wait` | From a line being finished to the first word of its translation |
+| `MT 1st` | From the start of a translation request to its first visible word |
 | `tail` | How far past the end of the audio the last translation landed |
 
 The two `e2e` columns estimate when each line was *spoken*, by matching its words
 forward through the reference and converting the position to a time - the
 fixtures are synthesised at a constant rate, so that holds. It breaks where
 whisper writes "11:40" for "eleven forty", so read those columns as approximate.
+
+The score JSON includes model startup and, when available, p50, p95 and
+summed work for VAD, recognition, queue wait and translation. The `--profile`
+option also times audio resampling and writes a `*.profile` JSON file per run
+with sampled CPU and RSS for the app and translation worker. On macOS with
+driver statistics available it records whole-device GPU activity during the
+same playback interval. Use both the raw logs and profiles for comparisons.
+The benchmark can take a verified candidate weight file through
+`MARSWIND_SELFTEST_ASR_MODEL_PATH` or `MARSWIND_SELFTEST_MT_MODEL_PATH` even
+when the catalog has no entry for that candidate.
+
+To compare translators on the same English text without competing ASR work,
+pass the bundled translation worker and each verified GGUF to the replay
+harness. Use `--live-log CLIP=LOG` once for each completed pipeline log you want
+to replay. The report keeps the exact input and output of each request along
+with steady-state first-word and completion latency.
+
+```bash
+python3 tests/run-translation.py \
+  --worker /path/to/Marswind.app/Contents/MacOS/marswind-translator \
+  --model qwen=/path/to/qwen.gguf --model hy=/path/to/hy.gguf \
+  --runs 3 --out /tmp/translation-replay
+```
 
 An earlier version of that estimate measured position in the hypothesis instead
 of the reference. It flattered exactly the runs it should have punished: a run

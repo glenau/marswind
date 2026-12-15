@@ -128,6 +128,11 @@ RESULT = re.compile(
 )
 DOWNSTREAM_LOSS = re.compile(r"\b(downstream_dropped_(?:blocks|samples))=(\d+)\b")
 STARTUP = re.compile(r"^SELFTEST recognition startup model_load_ms=(\d+) injected_delay_ms=(\d+)\b")
+CAPTURE_STARTUP = re.compile(r"^SELFTEST capture startup start_ms=(\d+) sample_rate=(\d+) channels=(\d+)")
+RESAMPLE = re.compile(r"^SELFTEST resample calls=(\d+) total_us=(\d+) max_us=(\d+)")
+MT_STARTUP = re.compile(r"translation worker ready, model loaded in (\d+) ms\b")
+MT_QUEUE = re.compile(r"\btranslation queue_ms=(\d+) line=\d+\.\d+\b")
+VAD_PASS = re.compile(r"whisper_vad_detect_speech: vad time = ([\d.]+) ms\b")
 ASR_LOG = re.compile(r"^\[.*\b(DEBUG|INFO|WARN)\s+\S+::asr\]\s+(.*)")
 INFERENCE = re.compile(r"^inference=(\d+)ms\b")
 SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\b")
@@ -136,8 +141,9 @@ SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\
 def read_log(path):
     phrases, units, translating, translated = [], [], {}, []
     partial_times = []
-    asr_passes = []
+    asr_passes, vad_passes, mt_queues = [], [], []
     diagnostics = {}
+    vad_total = 0.0
     for line in open(path, errors="replace"):
         if match := PHRASE.search(line):
             phrases.append((float(match.group(1)), int(match.group(2)), match.group(3)))
@@ -174,6 +180,21 @@ def read_log(path):
         elif match := STARTUP.match(line):
             diagnostics["recognition_model_load_ms"] = int(match.group(1))
             diagnostics["recognition_injected_delay_ms"] = int(match.group(2))
+        elif match := CAPTURE_STARTUP.match(line):
+            for key, value in zip(("capture_start_ms", "capture_sample_rate", "capture_channels"), match.groups()):
+                diagnostics[key] = int(value)
+        elif match := RESAMPLE.match(line):
+            for key, value in zip(("resample_calls", "resample_total_us", "resample_max_us"), match.groups()):
+                diagnostics[key] = int(value)
+        elif match := MT_STARTUP.search(line):
+            diagnostics["translation_model_load_ms"] = int(match.group(1))
+        elif match := MT_QUEUE.search(line):
+            mt_queues.append(int(match.group(1)))
+        elif match := VAD_PASS.search(line):
+            # whisper.cpp reports the accumulated VAD time on every call.
+            total = float(match.group(1))
+            vad_passes.append(round(total - vad_total, 2) if total >= vad_total else total)
+            vad_total = total
         elif match := ASR_LOG.match(line):
             level, message = match.groups()
             diagnostics.setdefault("translation_skipped_segments", 0)
@@ -181,13 +202,9 @@ def read_log(path):
                 asr_passes.append(int(match.group(1)))
             elif level == "WARN" and SKIPPED_SEGMENT.match(message):
                 diagnostics["translation_skipped_segments"] += 1
-    if asr_passes:
-        diagnostics["asr_pass_count"] = len(asr_passes)
-        diagnostics["asr_pass_p50_ms"] = statistics.median(asr_passes)
-        diagnostics["asr_pass_p95_ms"] = (
-            statistics.quantiles(asr_passes, n=20, method="inclusive")[18]
-            if len(asr_passes) > 1 else asr_passes[0]
-        )
+    for stage, passes in (("asr_pass", asr_passes), ("vad_pass", vad_passes), ("mt_queue", mt_queues)):
+        if passes:
+            diagnostics.update(stage_timings(stage, passes))
     text_times = partial_times + [time for time, _, text in phrases if text.strip()]
     # The self-test emits 0.00 for text received before its playback clock starts.
     first_asr_text = min((time for time in text_times if time > 0), default=None)
@@ -201,6 +218,18 @@ def median(values):
         return None
     ordered = sorted(values)
     return ordered[len(ordered) // 2]
+
+
+def stage_timings(stage, values):
+    p95 = (
+        statistics.quantiles(values, n=20, method="inclusive")[18] if len(values) > 1 else values[0]
+    )
+    return {
+        f"{stage}_count": len(values),
+        f"{stage}_p50_ms": statistics.median(values),
+        f"{stage}_p95_ms": p95,
+        f"{stage}_total_ms": sum(values),
+    }
 
 
 # --------------------------------------------------------------------- timing
@@ -281,6 +310,9 @@ def main():
     result["translated_units"] = len(translated)
     result["translation_ms_median"] = median([item["total_ms"] for item in translated])
     result["first_word_ms_median"] = median([item["first_word_ms"] for item in translated])
+    if translated:
+        result.update(stage_timings("mt_unit", [item["total_ms"] for item in translated]))
+        result.update(stage_timings("mt_first_word", [item["first_word_ms"] for item in translated]))
 
     # End-to-end: from the moment a line finished being spoken to the moment its
     # first translated word was on screen. This is the number the reader feels.
@@ -297,9 +329,8 @@ def main():
         estimate = spoken_for(item["source"], phrases, spoken) if spoken else None
         if estimate is None:
             continue
-        start = translating.get(item["line"])
-        if start is not None:
-            e2e_first.append(start - estimate)
+        start = translating.get(item["line"], item["t"])
+        e2e_first.append(start - estimate)
         e2e_full.append(item["t"] - estimate)
     result["e2e_first_word_median"] = median(e2e_first)
     result["e2e_complete_median"] = median(e2e_full)
@@ -307,7 +338,10 @@ def main():
     # Three numbers that need no alignment at all, and so carry none of its
     # guesswork: the clock starts when playback starts and the clip length is
     # known exactly.
-    starts = sorted(translating.values())
+    shown = dict(translating)
+    for item in translated:
+        shown.setdefault(item["line"], item["t"])
+    starts = sorted(shown.values())
     result["first_subtitle"] = starts[0] if starts else None
     result["refresh_median"] = median([b - a for a, b in zip(starts, starts[1:])])
     result["tail_lag"] = (translated[-1]["t"] - duration) if translated else None
@@ -333,8 +367,13 @@ def main():
             f"(p50 {diagnostics['asr_pass_p50_ms']:.1f} ms, "
             f"p95 {diagnostics['asr_pass_p95_ms']:.1f} ms)"
         )
+    if "vad_pass_count" in diagnostics:
+        details.append(
+            f"VAD passes {diagnostics['vad_pass_count']}"
+            f" (p50 {diagnostics['vad_pass_p50_ms']:.1f} ms, p95 {diagnostics['vad_pass_p95_ms']:.1f} ms)"
+        )
     for key in ("capture_dropped_samples", "downstream_dropped_blocks", "downstream_dropped_samples",
-                "recognition_model_load_ms", "recognition_injected_delay_ms",
+                "recognition_model_load_ms", "recognition_injected_delay_ms", "translation_model_load_ms",
                 "translation_skipped_segments"):
         if key in diagnostics:
             details.append(f"{key}={diagnostics[key]}")
