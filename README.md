@@ -113,14 +113,13 @@ capture goes through the native OS APIs.
 
 ### Download it
 
-On Apple Silicon, download the `arm64.dmg` from the
-[latest release](https://github.com/glenau/marswind/releases/latest), open it
-and drag Marswind to Applications. The image is about 13 MB. On an Intel Mac,
-build from source using the steps below.
+Download the `arm64.dmg` for Apple Silicon or `x86_64.dmg` for Intel from the
+[latest release](https://github.com/glenau/marswind/releases/latest). Open the
+image and drag Marswind to Applications.
 
-**macOS will refuse to open it on the first try.** The image is signed but not
-notarized: there is no paid Developer ID certificate behind this project, and
-Gatekeeper treats anything without one as unidentified. The way through:
+Marswind is ad-hoc signed and ships without Apple notarization. If macOS
+blocks the first launch because it cannot verify the developer, follow these
+steps after verifying the download.
 
 1. Open it once and let it be blocked. Press **Done** - not "Move to Bin".
 2. **System Settings → Privacy & Security**, scroll down to **Security**. There

@@ -108,9 +108,9 @@ physical Intel Mac. [Apple Xcode 27 release notes](https://developer.apple.com/d
 
 On the M4 Pro, both the ARM and Intel DMGs passed image checksum and strict
 bundle-signature verification. The Intel build launched through Rosetta
-and enumerated Core Audio sources. Test the actual capture permission,
-capture and Metal performance on a physical Intel Mac before publishing
-an Intel update.
+and enumerated Core Audio sources. Use a physical Intel Mac to verify capture
+permission, audio capture and Metal performance. Record the scope of Intel
+validation in the release notes.
 
 ## Checking the image
 
@@ -154,6 +154,8 @@ git push origin v0.2.0
 gh release create v0.2.0 \
   src-tauri/target/Marswind-0.2.0-arm64.dmg \
   src-tauri/target/Marswind-0.2.0-arm64.dmg.sha256 \
+  src-tauri/target/Marswind-0.2.0-x86_64.dmg \
+  src-tauri/target/Marswind-0.2.0-x86_64.dmg.sha256 \
   --title "Marswind 0.2.0" \
   --notes-file notes.md
 ```
