@@ -15,22 +15,43 @@ request.
 
 ## Setting up
 
-Requires [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20 or newer
-and cmake (`brew install cmake`). The first build compiles whisper.cpp and
-llama.cpp from source and takes several minutes.
+Use macOS 14.4 or newer and install the Xcode Command Line Tools
+(`xcode-select --install`), stable [Rust](https://rustup.rs),
+[Node.js](https://nodejs.org) 20 or newer with npm, and
+[CMake](https://cmake.org) (`brew install cmake` if you use Homebrew). The
+first build compiles whisper.cpp and llama.cpp from source.
 
 ```bash
-git clone https://github.com/glenau/marswind.git && cd marswind && npm install
+git clone https://github.com/glenau/marswind.git
+cd marswind
+bash scripts/dev-macos.sh
 ```
+
+The script installs the locked frontend dependencies as needed and launches a
+signed debug bundle. Core Audio process taps use the bundle's signature and
+usage description. You can also run the script with `npm run dev:macos`.
+
+## Build files and disk space
+
+Cargo puts native build output in `src-tauri/target/` and `translator/target/`
+by default. These directories hold build caches, binaries and bundles. You can
+keep native build output outside the checkout by setting `CARGO_TARGET_DIR`
+to an absolute path before running any build commands.
+
+To reclaim the default native build caches, first quit any copy of Marswind
+running from the checkout and move any `.dmg` files you want to keep out of
+`src-tauri/target/`. Then run the following from the checkout root.
 
 ```bash
-npm run dev:macos
+cargo clean --manifest-path src-tauri/Cargo.toml
+cargo clean --manifest-path translator/Cargo.toml
 ```
 
-`tauri dev` on its own produces a bare executable with no `Info.plist` and no
-signature, and Core Audio process taps refuse to work in that shape.
-`npm run dev:macos` builds a debug bundle, ad-hoc signs it and launches it,
-which is why it exists.
+If you set `CARGO_TARGET_DIR`, `cargo clean` clears that directory. Use a
+Marswind-specific output directory to keep other projects' build caches.
+`node_modules/` can be recreated with `npm ci`. The app stores downloaded
+models in `~/Library/Application Support/com.marswind.app/models/`. Manage
+them from **Settings → Models**. [Model storage details](docs/MODELS.md#where-they-live)
 
 ## Checks
 
@@ -44,8 +65,7 @@ npm run check
 Anything that asks cargo to *build* `src-tauri` needs the translation worker to
 exist first. Tauri bundles it as a sidecar, and its build script stops with
 `resource path 'binaries/marswind-translator-…' doesn't exist` when it is
-missing - which on a fresh clone is every clippy and test run. Once is enough,
-until you `cargo clean`:
+missing. Build the sidecar on a fresh clone and after changes to the worker:
 
 ```bash
 npm run build:sidecar

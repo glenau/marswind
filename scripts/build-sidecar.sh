@@ -8,15 +8,18 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/macos-build.sh
 
 TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}')
+TARGET_DIR=$(cargo_target_dir translator)
 
 echo "==> building the translation worker for $TRIPLE"
-cargo build --release --manifest-path translator/Cargo.toml
+(cd translator && cargo build --locked --release)
 
 mkdir -p src-tauri/binaries
-cp translator/target/release/marswind-translator \
-	"src-tauri/binaries/marswind-translator-$TRIPLE"
+SIDECAR="src-tauri/binaries/marswind-translator-$TRIPLE"
+if ! cmp -s "$TARGET_DIR/release/marswind-translator" "$SIDECAR"; then
+	cp "$TARGET_DIR/release/marswind-translator" "$SIDECAR"
+fi
 
-echo "==> src-tauri/binaries/marswind-translator-$TRIPLE"
-ls -lh "src-tauri/binaries/marswind-translator-$TRIPLE" | awk '{print "    " $5}'
+echo "==> $SIDECAR"

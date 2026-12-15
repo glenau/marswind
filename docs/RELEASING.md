@@ -32,13 +32,15 @@ grep -rn '"version"\|^version' package.json src-tauri/tauri.conf.json \
 ## Before building
 
 ```bash
+npm ci
 npm run licenses          # THIRD-PARTY-NOTICES.md, if a dependency moved
 npm run check
 npm run build:sidecar     # cargo will not build src-tauri without it
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo fmt --manifest-path translator/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path translator/Cargo.toml
 ```
 
 `npm run licenses` should leave the file unchanged unless a dependency actually
@@ -51,6 +53,7 @@ anything:
 
 ```bash
 npm run dev:macos
+# Quit the app window before running the harness.
 tests/run-capture.sh
 tests/run-pipeline.sh --runs 3
 ```
@@ -66,6 +69,7 @@ npm run build:dmg
 ```
 
 Produces `src-tauri/target/Marswind-<version>-<arch>.dmg`, around 13 MB. The
+image and its checksum go under `CARGO_TARGET_DIR` when you set it. The
 script builds the worker, builds the release bundle, stamps the build number,
 ad-hoc signs the app **before** packing it, and lays the image out with
 `hdiutil`. The order is the point: what a user copies out of the image is the

@@ -15,21 +15,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/macos-build.sh
 
-APP="src-tauri/target/debug/bundle/macos/Marswind.app"
-
-echo "==> Building the translation worker"
-bash scripts/build-sidecar.sh
-
-echo "==> Building debug bundle"
-npm run tauri build -- --debug --bundles app
-
-echo "==> Stamping the build number"
-bash scripts/stamp-build.sh "$APP"
-
-echo "==> Ad-hoc signing"
-codesign --force --sign - --identifier com.marswind.app "$APP"
-codesign --verify --verbose=1 "$APP"
+prepare_macos_build
+APP="$(cargo_target_dir src-tauri)/debug/bundle/macos/Marswind.app"
+build_macos_app "$APP" --debug
 
 echo "==> Launching"
 open "$APP"

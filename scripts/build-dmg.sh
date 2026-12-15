@@ -18,29 +18,21 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/macos-build.sh
 
-APP="src-tauri/target/release/bundle/macos/Marswind.app"
+prepare_macos_build
+TARGET_DIR=$(cargo_target_dir src-tauri)
+APP="$TARGET_DIR/release/bundle/macos/Marswind.app"
 VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 ARCH=$(uname -m)
-STAGE="src-tauri/target/dmg-stage"
-DMG="src-tauri/target/Marswind-$VERSION-$ARCH.dmg"
+STAGE="$TARGET_DIR/dmg-stage"
+DMG="$TARGET_DIR/Marswind-$VERSION-$ARCH.dmg"
 
-echo "==> Building the translation worker"
-bash scripts/build-sidecar.sh
-
-echo "==> Building the release bundle (this takes a few minutes)"
-npm run tauri build -- --bundles app
-
-echo "==> Stamping the build number"
-bash scripts/stamp-build.sh "$APP"
-
-echo "==> Ad-hoc signing"
 # An ad-hoc identity, for want of a Developer ID one. It is stable for a given
 # binary, which is what lets a granted Audio Recording permission survive
 # relaunches - but it is not notarized, so whoever opens this image has to let
 # it through Gatekeeper by hand. See README.md.
-codesign --force --deep --sign - --identifier com.marswind.app "$APP"
-codesign --verify --verbose=1 "$APP"
+build_macos_app "$APP"
 
 echo "==> Staging"
 rm -rf "$STAGE"
@@ -71,7 +63,6 @@ echo "==> Writing $DMG.sha256"
 
 echo
 echo "Built: $DMG"
-ls -lh "$DMG" | awk '{print "       " $5}'
 awk '{print "       sha256 " $1}' "$DMG.sha256"
 echo
 echo "It is ad-hoc signed and NOT notarized. On another Mac, macOS will refuse to"
