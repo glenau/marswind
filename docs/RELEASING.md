@@ -75,10 +75,42 @@ ad-hoc signs the app **before** packing it, and lays the image out with
 `hdiutil`. The order is the point: what a user copies out of the image is the
 app, so the app is what has to be signed.
 
-`uname -m` decides the architecture in the filename. An Apple Silicon Mac builds
-`arm64` and an Intel one builds `x86_64`, and neither can build the other here -
-whisper.cpp and llama.cpp are compiled for the host. Two machines means two
-images; one machine means saying which one it is on the release page.
+The release script builds for the host architecture and names the image from
+`uname -m`. Apple Silicon produces `arm64` and Intel produces `x86_64`.
+
+### Intel cross-build on Apple Silicon
+
+Use an ARM-host Cargo and compiler with the `x86_64-apple-darwin` standard
+library from the same Rust release. Build both binaries for the explicit
+target, using the target triple in the sidecar's filename.
+
+```bash
+target=x86_64-apple-darwin
+export MACOSX_DEPLOYMENT_TARGET=14.4
+export CARGO_TARGET_DIR="$(mktemp -d)"
+npm ci
+cargo build --manifest-path translator/Cargo.toml --release --locked --target "$target"
+mkdir -p src-tauri/binaries
+cp "$CARGO_TARGET_DIR/$target/release/marswind-translator" \
+  "src-tauri/binaries/marswind-translator-$target"
+npm run tauri build -- --target "$target" --bundles app --no-sign -- --locked
+app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Marswind.app"
+bash scripts/stamp-build.sh "$app"
+codesign --force --deep --sign - --identifier com.marswind.app "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+file "$app"/Contents/MacOS/*
+```
+
+For the disk image, stage the signed app and an `Applications` symlink,
+then use the `hdiutil create` and SHA-256 steps from the release script.
+Xcode 27 ships ARM-host tools. Use Xcode 26 or earlier when building on a
+physical Intel Mac. [Apple Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes) · [Tauri sidecars](https://v2.tauri.app/develop/sidecar/)
+
+On the M4 Pro, both the ARM and Intel DMGs passed image checksum and strict
+bundle-signature verification. The Intel build launched through Rosetta
+and enumerated Core Audio sources. Test the actual capture permission,
+capture and Metal performance on a physical Intel Mac before publishing
+an Intel update.
 
 ## Checking the image
 
