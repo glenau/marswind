@@ -280,3 +280,12 @@ With Whisper Auto running on Metal, moving Hy-MT3 to the CPU yielded
 1.53 → 2.32 GiB worker RSS. Whisper alone used most of the GPU on this clip.
 The benchmark verifies CPU-only translation using
 `MARSWIND_SELFTEST_MT_GPU_LAYERS=0`; regular runs use automatic Metal offload.
+
+## Split text tokens
+
+The short Japanese audiobook excerpt was replayed on two warm builds with
+the same Turbo model and Auto fast path. Before joining token bytes, the
+final caption contained seven Unicode replacement characters. Assembling
+the bytes before decoding removed all seven. CER changed from 25.8% to
+19.4%, with first ASR text at 2.35 and 2.37 s respectively. The regression
+test also checks a Cyrillic character split across token boundaries.

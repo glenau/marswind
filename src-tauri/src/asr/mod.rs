@@ -975,7 +975,7 @@ fn transcribe(
 
     state.full(params, samples)?;
 
-    let mut tokens = Vec::new();
+    let mut words = WordBuilder::default();
     for index in 0..state.full_n_segments() {
         let Some(segment) = state.get_segment(index) else {
             continue;
@@ -984,46 +984,58 @@ fn transcribe(
             let Some(token) = segment.get_token(token_index) else {
                 continue;
             };
-            let Ok(text) = token.to_str_lossy() else {
+            let Ok(bytes) = token.to_bytes() else {
                 continue;
             };
-            if is_special(&text) {
+            if is_special(bytes) {
                 continue;
             }
             let data = token.token_data();
             // Token timestamps are in centiseconds from the window start.
-            tokens.push((text.to_string(), data.t1 as f64 / 100.0));
+            words.push(bytes, data.t1 as f64 / 100.0);
         }
     }
 
-    Ok(words_from_tokens(&tokens))
+    Ok(words.finish())
 }
 
-/// Whisper emits subword pieces: "seaboard" arrives as " se", "ab", "oard".
-/// A leading space marks the start of a new word, which is what lets us glue
-/// them back together - and word-level units are also what LocalAgreement
-/// should compare, since half a word is never worth showing.
-fn words_from_tokens(tokens: &[(String, f64)]) -> Vec<Word> {
-    let mut words: Vec<Word> = Vec::new();
+/// A leading space starts a new word. Join the raw pieces before decoding
+/// because a single Japanese or Cyrillic character can span multiple tokens.
+#[derive(Default)]
+struct WordBuilder {
+    words: Vec<Word>,
+    bytes: Vec<u8>,
+    end: f64,
+}
 
-    for (text, end) in tokens {
-        if text.is_empty() {
-            continue;
+impl WordBuilder {
+    fn push(&mut self, piece: &[u8], end: f64) {
+        if piece.is_empty() {
+            return;
         }
 
-        if text.starts_with(' ') || words.is_empty() {
-            words.push(Word {
-                text: text.trim_start().to_string(),
-                end: *end,
-            });
-        } else if let Some(last) = words.last_mut() {
-            last.text.push_str(text);
-            last.end = *end;
+        if piece.starts_with(b" ") {
+            self.finish_word();
         }
+        self.bytes.extend_from_slice(piece);
+        self.end = end;
     }
 
-    words.retain(|word| !word.text.trim().is_empty());
-    words
+    fn finish(mut self) -> Vec<Word> {
+        self.finish_word();
+        self.words
+    }
+
+    fn finish_word(&mut self) {
+        let text = String::from_utf8_lossy(&self.bytes);
+        if !text.trim().is_empty() {
+            self.words.push(Word {
+                text: text.trim_start().to_string(),
+                end: self.end,
+            });
+        }
+        self.bytes.clear();
+    }
 }
 
 struct Speech {
@@ -1109,8 +1121,8 @@ fn prompt_from(history: &[String], committed: &[Word]) -> String {
     text[start..].join(" ").trim().to_string()
 }
 
-fn is_special(text: &str) -> bool {
-    text.starts_with("[_") || text.starts_with("<|") || text.starts_with("[BLANK")
+fn is_special(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"[_") || bytes.starts_with(b"<|") || bytes.starts_with(b"[BLANK")
 }
 
 fn seconds(samples: usize) -> f32 {
@@ -1134,12 +1146,20 @@ fn emit(app: &AppHandle, event: TranscriptEvent) {
 mod tests {
     use super::*;
 
+    fn words_from_tokens(tokens: &[(&[u8], f64)]) -> Vec<Word> {
+        let mut words = WordBuilder::default();
+        for &(piece, end) in tokens {
+            words.push(piece, end);
+        }
+        words.finish()
+    }
+
     #[test]
     fn special_tokens_are_filtered() {
-        assert!(is_special("[_BEG_]"));
-        assert!(is_special("<|endoftext|>"));
-        assert!(!is_special("market"));
-        assert!(!is_special("[laughs]"));
+        assert!(is_special(b"[_BEG_]"));
+        assert!(is_special(b"<|endoftext|>"));
+        assert!(!is_special(b"market"));
+        assert!(!is_special(b"[laughs]"));
     }
 
     #[test]
@@ -1192,15 +1212,15 @@ mod tests {
 
     #[test]
     fn subword_tokens_are_glued_back_into_words() {
-        let tokens = vec![
-            (" the".to_string(), 0.30),
-            (" eastern".to_string(), 0.60),
-            (" se".to_string(), 0.80),
-            ("ab".to_string(), 0.90),
-            ("oard".to_string(), 1.05),
+        let tokens: &[(&[u8], f64)] = &[
+            (b" the", 0.30),
+            (b" eastern", 0.60),
+            (b" se", 0.80),
+            (b"ab", 0.90),
+            (b"oard", 1.05),
         ];
 
-        let words = words_from_tokens(&tokens);
+        let words = words_from_tokens(tokens);
 
         assert_eq!(words.len(), 3);
         assert_eq!(words[2].text, "seaboard");
@@ -1209,14 +1229,37 @@ mod tests {
     }
 
     #[test]
-    fn punctuation_attaches_to_the_word_before_it() {
-        let tokens = vec![
-            (" evening".to_string(), 0.4),
-            (",".to_string(), 0.4),
-            (" everyone".to_string(), 0.9),
+    fn split_utf8_tokens_preserve_japanese_and_cyrillic_words() {
+        let tokens: &[(&[u8], f64)] = &[
+            (b"\xe6", 0.1),
+            (b"\x9d", 0.2),
+            (b"\xb1\xe4\xba", 0.3),
+            (b"\xac", 0.4),
+            (b" \xd0", 0.5),
+            (b"\x96\xd0", 0.6),
+            (b"\xb0", 0.7),
         ];
 
-        let words = words_from_tokens(&tokens);
+        assert_eq!(
+            words_from_tokens(tokens),
+            [
+                Word {
+                    text: "東京".into(),
+                    end: 0.4,
+                },
+                Word {
+                    text: "Жа".into(),
+                    end: 0.7,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn punctuation_attaches_to_the_word_before_it() {
+        let tokens: &[(&[u8], f64)] = &[(b" evening", 0.4), (b",", 0.4), (b" everyone", 0.9)];
+
+        let words = words_from_tokens(tokens);
 
         assert_eq!(words.len(), 2);
         assert_eq!(words[0].text, "evening,");
