@@ -20,7 +20,7 @@ export type Settings = {
   asrModel: string;
   /** The language recognition is told to expect. Empty means "work it out". */
   spokenLanguage: string;
-  /** Empty follows the installed model recommendation for the target. */
+  /** Empty follows the installed model recommendation. */
   mtModel: string;
   targetLanguage: string;
   translateEnabled: boolean;

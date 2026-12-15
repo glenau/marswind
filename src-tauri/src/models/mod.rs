@@ -115,10 +115,10 @@ impl ModelStore {
         Ok(self.path_for(spec))
     }
 
-    pub fn list(&self, target_language: Option<&str>) -> Vec<ModelStatus> {
+    pub fn list(&self) -> Vec<ModelStatus> {
         let memory = total_memory_bytes();
         let recommended_asr = catalog::recommended_asr(memory);
-        let recommended_mt = catalog::recommended_mt_for_target(memory, target_language);
+        let recommended_mt = catalog::recommended_mt(memory);
         let in_flight = self.in_flight.lock();
 
         catalog::CATALOG

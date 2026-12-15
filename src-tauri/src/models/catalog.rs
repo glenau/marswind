@@ -261,18 +261,6 @@ pub fn recommended_mt(total_memory_bytes: u64) -> &'static str {
     }
 }
 
-pub fn recommended_mt_for_target(total_memory_bytes: u64, target: Option<&str>) -> &'static str {
-    const GB: u64 = 1024 * 1024 * 1024;
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && total_memory_bytes >= 16 * GB
-        && target == Some("ru")
-    {
-        "hy-mt3-1.8b-q4"
-    } else {
-        recommended_mt(total_memory_bytes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,25 +395,9 @@ mod tests {
     }
 
     #[test]
-    fn russian_recommendation_uses_the_benchmarked_platform() {
+    fn translation_recommends_qwen3_instruct_when_memory_allows() {
         const GB: u64 = 1024 * 1024 * 1024;
-        assert_eq!(
-            recommended_mt_for_target(8 * GB, Some("ru")),
-            recommended_mt(8 * GB)
-        );
-        assert_eq!(
-            recommended_mt_for_target(16 * GB, Some("de")),
-            recommended_mt(16 * GB)
-        );
-        assert_eq!(
-            recommended_mt_for_target(16 * GB, None),
-            recommended_mt(16 * GB)
-        );
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            assert_eq!(
-                recommended_mt_for_target(16 * GB, Some("ru")),
-                "hy-mt3-1.8b-q4"
-            );
-        }
+        assert_eq!(recommended_mt(16 * GB - 1), "qwen3-1.7b-q4");
+        assert_eq!(recommended_mt(16 * GB), "qwen3-4b-instruct-q4");
     }
 }

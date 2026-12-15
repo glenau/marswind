@@ -44,12 +44,8 @@ makes it less accurate.
 | 8 GB | `Small` | `Qwen3 1.7B` |
 | less | `Base` | `Qwen3 1.7B` |
 
-For Russian subtitles on Apple Silicon with at least 16 GB, Settings
-recommends `Hy-MT3 1.8B` in the same memory tier. Whisper Turbo Q5, Silero
-and Hy-MT3 together download about 1.9 GB.
-
 **Automatic** uses the recommended model among installed choices and updates
-as models become available or the target language changes. A manually selected
+as models become available. A manually selected
 model remains the preferred choice. You can return to **Automatic** in
 **Settings → General**.
 
@@ -100,8 +96,8 @@ Core ML prepares it for the machine. [Benchmarks](PERFORMANCE.md#core-ml)
 | Model | Size | Where it fits |
 |---|---|---|
 | `qwen3-1.7b-q4` | 1.3 GB | Below 16 GB. Measurably clumsier |
-| `hy-mt3-1.8b-q4` | 1.35 GB | Recommended for Russian subtitles on Apple Silicon with at least 16 GB |
-| `qwen3-4b-instruct-q4` | 2.5 GB | The general recommendation at 16 GB or more |
+| `hy-mt3-1.8b-q4` | 1.35 GB | Optional compact multilingual translator |
+| `qwen3-4b-instruct-q4` | 2.5 GB | The default at 16 GB or more |
 | `qwen3-8b-q4` | 5.0 GB | Steadier on long sentences, slower per line |
 
 All four use GGUF at Q4_K_M and support the thirteen target languages in Marswind.

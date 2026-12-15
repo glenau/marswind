@@ -36,8 +36,7 @@
 
   let sources = $state<SourceInfo[]>([]);
   let languages = $state<Language[]>([]);
-  let modelCatalog = $state<{ targetLanguage: string; models: ModelStatus[] } | null>(null);
-  const models = $derived(modelCatalog?.models ?? []);
+  let models = $state<ModelStatus[]>([]);
 
   let capture = $state<CaptureState | null>(null);
   let asr = $state<AsrState | null>(null);
@@ -80,7 +79,6 @@
   let recognitionFailureHandled = false;
   let stateRequest = 0;
   let modelRequest = 0;
-  let lastModelTarget = saved.targetLanguage;
   /// The waterline as it is drawn: eased, so a loud syllable raises it rather
   /// than snapping it.
   let level = $state(0);
@@ -164,15 +162,6 @@
   });
 
   $effect(() => {
-    const target = targetLanguage;
-    if (target === lastModelTarget) return;
-    lastModelTarget = target;
-    void refreshModels(target).catch((e) => {
-      if (target === targetLanguage) error = String(e);
-    });
-  });
-
-  $effect(() => {
     if (!running) {
       level = 0;
       peak = 0;
@@ -201,11 +190,11 @@
     }
   }
 
-  async function refreshModels(target = targetLanguage) {
+  async function refreshModels() {
     const request = ++modelRequest;
-    const snapshot = await listModels(target);
-    if (request === modelRequest && target === targetLanguage) {
-      modelCatalog = { targetLanguage: target, models: snapshot };
+    const snapshot = await listModels();
+    if (request === modelRequest) {
+      models = snapshot;
     }
     return snapshot;
   }
@@ -260,7 +249,7 @@
         await stopListening();
       } else {
         const target = targetLanguage;
-        const available = await refreshModels(target);
+        const available = await refreshModels();
         const recognition = selectInstalledModel(available, "asr", asrModel);
         if (!recognition || !available.some((model) => model.kind === "vad" && model.installed)) {
           view = "settings";
@@ -347,7 +336,6 @@
         {sources}
         {languages}
         {models}
-        modelsTargetLanguage={modelCatalog?.targetLanguage ?? null}
         {preferences}
         {t}
         locked={running || busy}

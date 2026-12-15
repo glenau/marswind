@@ -29,7 +29,6 @@
     sources,
     languages,
     models,
-    modelsTargetLanguage,
     locked,
     preferences,
     t,
@@ -46,7 +45,6 @@
     sources: SourceInfo[];
     languages: Language[];
     models: ModelStatus[];
-    modelsTargetLanguage: string | null;
     locked: boolean;
     preferences: Preferences;
     t: Translate;
@@ -74,8 +72,7 @@
   const installedAsr = $derived(models.filter((m) => m.kind === "asr" && m.installed));
   const installedMt = $derived(models.filter((m) => m.kind === "mt" && m.installed));
   const automaticAsr = $derived(selectInstalledModel(models, "asr"));
-  const automaticMt = $derived(modelsTargetLanguage === targetLanguage
-    ? selectInstalledModel(models, "mt") : undefined);
+  const automaticMt = $derived(selectInstalledModel(models, "mt"));
   const vadInstalled = $derived(models.some((m) => m.kind === "vad" && m.installed));
   const selectedSource = $derived(sources.find((s) => s.id === source));
   let section = $state<Section>(untrack(() => installedAsr.length && vadInstalled ? "general" : "models"));
@@ -201,7 +198,7 @@
     </section>
   {:else if section === "models"}
     <section>
-      <ModelsCard {t} {targetLanguage} onchange={onModelsChanged} />
+      <ModelsCard {t} onchange={onModelsChanged} />
     </section>
   {:else if section === "interface"}
     <section>
