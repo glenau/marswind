@@ -1,0 +1,77 @@
+{
+  "sources": {
+    "arfor-18": {
+      "source": "https://huggingface.co/datasets/cymen-arfor/lleisiau-arfor",
+      "license": "CC0-1.0",
+      "credit": "Cymen, Voices of ARFOR, in collaboration with Bangor University",
+      "row": {"dataset": "cymen-arfor/lleisiau-arfor", "config": "default", "split": "test", "offset": 18},
+      "sha256": "f6bbcb6e2fb6061e856d35dcb9a9bf47bd15429af470f520d0f72da470234d3f"
+    },
+    "arfor-91": {
+      "source": "https://huggingface.co/datasets/cymen-arfor/lleisiau-arfor",
+      "license": "CC0-1.0",
+      "credit": "Cymen, Voices of ARFOR, in collaboration with Bangor University",
+      "row": {"dataset": "cymen-arfor/lleisiau-arfor", "config": "default", "split": "test", "offset": 91},
+      "sha256": "38395913f252b6ec552052d270d3dc686ac0ec70a348e4d2064db3ae564106db"
+    },
+    "kokoro-0": {
+      "source": "https://github.com/kaiidams/Kokoro-Speech-Dataset#license",
+      "license": "Public domain in the United States",
+      "credit": "LibriVox recording by ekzemplaro, alignment by Katsuya Iida",
+      "url": "https://kaiidams.github.io/Kokoro-Speech-Dataset/inakakyoshi-by-katai-tayama-04444.wav",
+      "sha256": "09de290b54a8c88dc58beff16002155807ea87fe3efe24ed1010623b287a85ee"
+    },
+    "kokoro-2": {
+      "source": "https://github.com/kaiidams/Kokoro-Speech-Dataset#license",
+      "license": "Public domain in the United States",
+      "credit": "LibriVox recording by ekzemplaro, alignment by Katsuya Iida",
+      "url": "https://kaiidams.github.io/Kokoro-Speech-Dataset/kusamakura-by-soseki-natsume-02836.wav",
+      "sha256": "fa5c2240f99691cd1ab07eabadc0549486c7d8db31cc374a19287bf40e598570"
+    },
+    "kokoro-4": {
+      "source": "https://github.com/kaiidams/Kokoro-Speech-Dataset#license",
+      "license": "Public domain in the United States",
+      "credit": "LibriVox recording by ekzemplaro, alignment by Katsuya Iida",
+      "url": "https://kaiidams.github.io/Kokoro-Speech-Dataset/nowaki-by-soseki-natsume-01782.wav",
+      "sha256": "82c1cc45511f5bd2f49448161c2ed9eb2242d0d977afc8d6e79ccf555f3cc717"
+    },
+    "berlin-street": {
+      "source": "https://commons.wikimedia.org/wiki/File:Ambient_sound_city_street_Berlin_2026-05-17.oga",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "credit": "Wikimedia Commons recording credited to SchlurcherBot, uploaded by Panjamo",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/19/Ambient_sound_city_street_Berlin_2026-05-17.oga/Ambient_sound_city_street_Berlin_2026-05-17.oga.mp3",
+      "sha256": "fe199f0dc95e8fa3a647fac5d6f82537ee1c2d3ce9b3934b676a73110f0a7773"
+    }
+  },
+  "clips": [
+    {
+      "name": "welsh-english-switch",
+      "metric": "wer",
+      "languages": ["cy", "en"],
+      "accent": "De Ddwyrain",
+      "speech": ["arfor-18"],
+      "reference": "Allech chi wneud yym hwn be- pryd bynnag chi eisiau really at the end of the week, at the end of the day, whenever you want to do it. If you want to start fresh the next day, you do this."
+    },
+    {
+      "name": "welsh-northwest",
+      "metric": "wer",
+      "languages": ["cy", "en"],
+      "accent": "Gogledd Orllewin",
+      "speech": ["arfor-91"],
+      "reference": "Yn onest efo chdi, ar y funud, dan ni efo menu chydig bach yn llai, achos ti byth yn gwybod faint o bobl sy'n mynd i ddod drwy'r drws ar y funud."
+    },
+    {
+      "name": "japanese-audiobook-long",
+      "metric": "cer",
+      "languages": ["ja"],
+      "speech": ["kokoro-0", "kokoro-2", "kokoro-4"],
+      "pause_ms": 330,
+      "reference": "急いでこくじにおもむく姿がぞくぞくとして見られた。\n真にこちゅうの消息を解し得たるものの嗤うはその意を得ている。\nわがみのはかなくて、浮世の苦しみの骨に食い入るゆうべゆうべを知る。"
+    },
+    {
+      "name": "japanese-audiobook-street",
+      "variant_of": "japanese-audiobook-long",
+      "background": {"source": "berlin-street", "snr_db": 10}
+    }
+  ]
+}

@@ -156,3 +156,37 @@ tests/generate-fixtures.sh
 
 The generated `.wav` files are committed so the tests run without needing the
 macOS voices installed.
+
+## Real multilingual speech
+
+The optional corpus uses human recordings to exercise Welsh accents,
+Welsh–English switches and Japanese recognition with and without street noise.
+It downloads six small upstream recordings totaling about 1.7 MB, verifies
+their SHA-256 digests, and keeps audio outside the checkout. The
+[source manifest](quality-corpus.json) lists licenses, credits, and edits.
+The street-noise variant uses macOS `afconvert` and mixes the same Japanese
+speech with Berlin traffic at +10 dB SNR, measured across the clip. The mix
+retains the CC BY-SA 4.0 terms of the traffic recording if redistributed.
+
+```bash
+python3 tests/fetch-quality-fixtures.py --out /tmp/marswind-quality
+MARSWIND_SELFTEST_LANGUAGE=auto tests/run-pipeline.sh --asr-only \
+  --fixtures /tmp/marswind-quality --runs 3 --label auto \
+  --out /tmp/marswind-quality-auto
+```
+
+Add `--clip welsh-english-switch` to the fetch command to prepare only the
+switching fixture. Add a clip name to the run command to run one case. A second
+run can set `MARSWIND_SELFTEST_LANGUAGE=ja` and select
+`japanese-audiobook-long` for the fixed-language comparison. `--asr-only`
+uses the normal audio capture and recognition paths and needs only the
+recognition model. This corpus has source transcripts and uses ASR metrics.
+
+CER is edit distance divided by the number of reference characters after
+Unicode normalization, ignoring punctuation and spaces. The Japanese clips use
+CER for comparison. The Welsh clips also report Unicode WER. `1st ASR` is the
+time from the playback clock to the first nonempty partial or final recognition
+event, the same event that feeds the transcript UI. This measures when text
+became available to the UI. The test does not observe when the frame was
+painted. Timing based on inferred word positions is disabled for these
+recordings because the speakers change pace.

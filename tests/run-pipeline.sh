@@ -11,7 +11,8 @@
 # smoke test and a moved median across several runs is a result.
 #
 # Usage: tests/run-pipeline.sh [--model ID] [--mt-model ID] [--runs N]
-#                              [--label NAME] [--out DIR] [name ...]
+#                              [--label NAME] [--out DIR] [--fixtures DIR]
+#                              [--asr-only] [name ...]
 
 set -uo pipefail
 
@@ -22,6 +23,8 @@ MT_MODEL=${MARSWIND_TEST_MT_MODEL:-qwen3-4b-instruct-q4}
 RUNS=1
 LABEL=run
 OUT=""
+FIXTURES=tests/fixtures
+MODE=pipeline
 names=()
 
 while [ $# -gt 0 ]; do
@@ -31,6 +34,8 @@ while [ $# -gt 0 ]; do
 	--runs) RUNS=$2; shift 2 ;;
 	--label) LABEL=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
+	--fixtures) FIXTURES=$2; shift 2 ;;
+	--asr-only) MODE=asr; shift ;;
 	*) names+=("$1"); shift ;;
 	esac
 done
@@ -53,9 +58,10 @@ fi
 
 if [ ${#names[@]} -eq 0 ]; then
 	fixtures=$(python3 -c "
-import json
-print(' '.join(e['name'] for e in json.load(open('tests/fixtures/manifest.json'))))
-") || exit 1
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as manifest:
+    print(' '.join(entry['name'] for entry in json.load(manifest)))
+" "$FIXTURES/manifest.json") || exit 1
 	IFS=' ' read -r -a names <<< "$fixtures"
 fi
 
@@ -71,7 +77,7 @@ for name in "${names[@]}"; do
 		failures=$((failures + 1))
 		continue
 	fi
-	audio="tests/fixtures/$name.wav"
+	audio="$FIXTURES/$name.wav"
 	if ! seconds=$(python3 -c "
 import wave, sys
 with wave.open(sys.argv[1]) as w:
@@ -91,7 +97,7 @@ with wave.open(sys.argv[1]) as w:
 			continue
 		fi
 		app_status=0
-		MARSWIND_SELFTEST="pipeline:$seconds" \
+		MARSWIND_SELFTEST="$MODE:$seconds" \
 			MARSWIND_SELFTEST_MODEL="$MODEL" \
 			MARSWIND_SELFTEST_MT_MODEL="$MT_MODEL" \
 			MARSWIND_SELFTEST_PLAY="$audio" \
@@ -103,7 +109,7 @@ with wave.open(sys.argv[1]) as w:
 			continue
 		fi
 
-		if score=$(python3 tests/score.py "$name" "$log" 2>"$result.detail"); then
+		if score=$(python3 tests/score.py "$name" "$log" --fixtures "$FIXTURES" 2>"$result.detail"); then
 			printf '%s\n' "$score" >"$result.json" || exit 1
 		else
 			echo "$name run $run: scoring failed (see $result.detail)" >&2

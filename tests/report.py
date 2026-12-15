@@ -33,8 +33,8 @@ def load(directory):
             label_and_clip, _, run = stem.rpartition("-")
             if not run.isdigit() or not label_and_clip.endswith(suffix):
                 raise ValueError(f"expected a filename ending in {suffix}-<run>.json")
-            if not isinstance(score["wer"], (int, float)):
-                raise ValueError("expected a numeric WER")
+            if not any(isinstance(score.get(key), (int, float)) for key in ("wer", "cer")):
+                raise ValueError("expected a numeric WER or CER")
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"{path}: could not read score ({error})", file=sys.stderr)
             failed = True
@@ -72,7 +72,7 @@ def main():
         return 1
 
     header = (
-        f"{'LABEL':<10} {'CLIP':<20} {'WER':>7} {'chrF':>7} {'1st sub':>8} "
+        f"{'LABEL':<10} {'CLIP':<20} {'WER':>7} {'CER':>7} {'chrF':>7} {'1st ASR':>8} {'1st sub':>8} "
         f"{'refresh':>8} {'wait':>8} {'tail':>8} {'e2e 1st':>8} {'e2e all':>8} {'units':>6}"
     )
     print(header)
@@ -80,10 +80,13 @@ def main():
 
     for (label, clip), scores in sorted(runs.items()):
         units = median([s.get("translated_units") for s in scores])
+        word_errors = [s["wer"] for s in scores if s.get("wer") is not None]
         print(
             f"{label:<10} {clip:<20} "
-            f"{cell(median([s['wer'] for s in scores]), 100, '%')} "
+            f"{cell(median(word_errors), 100, '%')} "
+            f"{cell(median([s.get('cer') for s in scores]), 100, '%')} "
             f"{cell(median([s.get('chrf') for s in scores]), 100)} "
+            f"{cell(median([s.get('first_asr_text') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('first_subtitle') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('refresh_median') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('first_word_ms_median') for s in scores]), 0.001, 's', 8)} "
@@ -91,19 +94,32 @@ def main():
             f"{cell(median([s.get('e2e_first_word_median') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('e2e_complete_median') for s in scores]), 1, 's', 8)} "
             f"{units if units is not None else '-':>6}"
-            + spread([s["wer"] for s in scores])
+            + spread(word_errors)
         )
 
     for label in sorted({label for label, _ in runs}):
         scores = [s for (l, _), group in runs.items() if l == label for s in group]
         print(
-            f"\n{label}: WER median {cell(median([s['wer'] for s in scores]), 100, '%', 0)}, "
+            f"\n{label}: WER median {cell(median([s.get('wer') for s in scores]), 100, '%', 0)}, "
+            f"CER median {cell(median([s.get('cer') for s in scores]), 100, '%', 0)}, "
             f"chrF median {cell(median([s.get('chrf') for s in scores]), 100, width=0)}, "
+            f"first ASR text {cell(median([s.get('first_asr_text') for s in scores]), 1, 's', 0)}, "
             f"first subtitle {cell(median([s.get('first_subtitle') for s in scores]), 1, 's', 0)}, "
             f"refresh {cell(median([s.get('refresh_median') for s in scores]), 1, 's', 0)}, "
             f"line to first translated word "
             f"{cell(median([s.get('first_word_ms_median') for s in scores]), 0.001, 's', 0)}"
         )
+        load_ms = median([score.get("recognition_model_load_ms") for score in scores])
+        injected_ms = median([score.get("recognition_injected_delay_ms") for score in scores])
+        capture_loss = median([score.get("capture_dropped_samples") for score in scores])
+        downstream_samples = median([score.get("downstream_dropped_samples") for score in scores])
+        downstream_blocks = median([score.get("downstream_dropped_blocks") for score in scores])
+        if load_ms is not None:
+            print(f"  Whisper model load {load_ms} ms, injected delay {injected_ms} ms")
+        if downstream_samples is not None:
+            print(f"  Dropped samples: {capture_loss} at capture, {downstream_samples} at 16 kHz")
+        elif downstream_blocks is not None:
+            print(f"  Dropped audio: {capture_loss} capture samples, {downstream_blocks} downstream blocks")
     return int(failed)
 
 

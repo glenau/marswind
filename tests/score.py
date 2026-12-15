@@ -14,13 +14,15 @@ end-to-end number possible at all, since the log only knows when text appeared.
 
 Prints a JSON object to stdout and a readable breakdown to stderr.
 
-Usage: score.py <name> <selftest.log> [--json]
+Usage: score.py <name> <selftest.log> [--fixtures DIR] [--json]
 """
+import argparse
 import json
 import os
 import re
 import statistics
 import sys
+import unicodedata
 import wave
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -35,6 +37,17 @@ def words_of(text):
     evidence about what it heard."""
     text = text.lower().replace("-", " ")
     return re.sub(r"[^a-z0-9\s]", " ", text).split()
+
+
+def unicode_words(text):
+    normalized = unicodedata.normalize("NFC", text).casefold().replace("’", "'")
+    return re.findall(r"[^\W_]+(?:'[^\W_]+)*", normalized)
+
+
+def characters_of(text):
+    """Keep Unicode letters, marks and numbers without spaces or punctuation."""
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return [char for char in normalized if unicodedata.category(char)[0] in "LMN"]
 
 
 def edit_distance(reference, hypothesis):
@@ -98,6 +111,7 @@ def cyrillic_ratio(text):
 # ---------------------------------------------------------------------- input
 
 PHRASE = re.compile(r"SELFTEST phrase t=([\d.]+) \[(\d+) ms\] (.*)")
+PARTIAL = re.compile(r"SELFTEST partial t=([\d.]+) \[\d+ ms\] (.*?) \| (.*)")
 UNIT = re.compile(r"SELFTEST unit t=([\d.]+) line=(\d+) (.*)")
 # A row is translated in segments, so a translation is identified by its row
 # and its place in it.
@@ -110,8 +124,10 @@ TRANSLATED_OLD = re.compile(
     r"SELFTEST translated t=([\d.]+) \[(\d+) ms to first word, (\d+) ms total\] (.*?)  ->  (.*)"
 )
 RESULT = re.compile(
-    r"^SELFTEST result phrases=.*? dropped=(\d+)\b(?: downstream_dropped_blocks=(\d+)\b)?"
+    r"^SELFTEST result phrases=.*? dropped=(\d+)\b(.*)"
 )
+DOWNSTREAM_LOSS = re.compile(r"\b(downstream_dropped_(?:blocks|samples))=(\d+)\b")
+STARTUP = re.compile(r"^SELFTEST recognition startup model_load_ms=(\d+) injected_delay_ms=(\d+)\b")
 ASR_LOG = re.compile(r"^\[.*\b(DEBUG|INFO|WARN)\s+\S+::asr\]\s+(.*)")
 INFERENCE = re.compile(r"^inference=(\d+)ms\b")
 SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\b")
@@ -119,11 +135,15 @@ SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\
 
 def read_log(path):
     phrases, units, translating, translated = [], [], {}, []
+    partial_times = []
     asr_passes = []
     diagnostics = {}
     for line in open(path, errors="replace"):
         if match := PHRASE.search(line):
             phrases.append((float(match.group(1)), int(match.group(2)), match.group(3)))
+        elif match := PARTIAL.search(line):
+            if match.group(2).strip() or match.group(3).strip():
+                partial_times.append(float(match.group(1)))
         elif match := UNIT.search(line):
             units.append((float(match.group(1)), int(match.group(2)), match.group(3)))
         elif match := TRANSLATING.search(line):
@@ -149,8 +169,11 @@ def read_log(path):
             })
         elif match := RESULT.match(line):
             diagnostics["capture_dropped_samples"] = int(match.group(1))
-            if match.group(2) is not None:
-                diagnostics["downstream_dropped_blocks"] = int(match.group(2))
+            for key, value in DOWNSTREAM_LOSS.findall(match.group(2)):
+                diagnostics[key] = int(value)
+        elif match := STARTUP.match(line):
+            diagnostics["recognition_model_load_ms"] = int(match.group(1))
+            diagnostics["recognition_injected_delay_ms"] = int(match.group(2))
         elif match := ASR_LOG.match(line):
             level, message = match.groups()
             diagnostics.setdefault("translation_skipped_segments", 0)
@@ -165,6 +188,11 @@ def read_log(path):
             statistics.quantiles(asr_passes, n=20, method="inclusive")[18]
             if len(asr_passes) > 1 else asr_passes[0]
         )
+    text_times = partial_times + [time for time, _, text in phrases if text.strip()]
+    # The self-test emits 0.00 for text received before its playback clock starts.
+    first_asr_text = min((time for time in text_times if time > 0), default=None)
+    if first_asr_text is not None:
+        diagnostics["first_asr_text"] = first_asr_text
     return phrases, units, translating, translated, diagnostics
 
 
@@ -200,22 +228,45 @@ def spoken_estimate(reference, hypothesis_lines, duration):
 
 
 def main():
-    name = sys.argv[1]
-    log = sys.argv[2]
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("name")
+    parser.add_argument("log")
+    parser.add_argument("--fixtures", default=FIXTURES)
+    parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    name = args.name
 
-    reference = words_of(open(os.path.join(FIXTURES, f"{name}.txt")).read())
-    russian_path = os.path.join(FIXTURES, f"{name}.ru.txt")
-    russian = open(russian_path).read().strip() if os.path.exists(russian_path) else ""
-    with wave.open(os.path.join(FIXTURES, f"{name}.wav")) as clip:
+    manifest_path = os.path.join(args.fixtures, "manifest.json")
+    metadata = {}
+    if os.path.exists(manifest_path):
+        with open(manifest_path, encoding="utf-8") as manifest:
+            metadata = next((entry for entry in json.load(manifest) if entry["name"] == name), {})
+    metric = metadata.get("metric")
+    tokenize = unicode_words if metric == "wer" else words_of
+    with open(os.path.join(args.fixtures, f"{name}.txt"), encoding="utf-8") as transcript:
+        reference_text = transcript.read()
+    reference = tokenize(reference_text)
+    russian_path = os.path.join(args.fixtures, f"{name}.ru.txt")
+    russian = ""
+    if os.path.exists(russian_path):
+        with open(russian_path, encoding="utf-8") as translation:
+            russian = translation.read().strip()
+    with wave.open(os.path.join(args.fixtures, f"{name}.wav")) as clip:
         duration = clip.getnframes() / clip.getframerate()
 
-    phrases, units, translating, translated, diagnostics = read_log(log)
+    phrases, units, translating, translated, diagnostics = read_log(args.log)
 
-    hypothesis = words_of(" ".join(text for _, _, text in phrases))
+    hypothesis_text = " ".join(text for _, _, text in phrases)
+    hypothesis = tokenize(hypothesis_text)
     errors = edit_distance(reference, hypothesis)
+    reference_chars = characters_of(reference_text)
+    if not reference_chars:
+        parser.error(f"{name}: reference has no letters or numbers")
+    char_errors = edit_distance(reference_chars, characters_of(hypothesis_text))
     result = {
         "clip": name,
-        "wer": errors / len(reference) if reference else 1.0,
+        "wer": errors / len(reference) if metric != "cer" and reference else None,
+        "cer": char_errors / len(reference_chars),
         "lines": len(phrases),
         "words": len(hypothesis),
         "inference_ms_median": median([ms for _, ms, _ in phrases]),
@@ -233,7 +284,9 @@ def main():
 
     # End-to-end: from the moment a line finished being spoken to the moment its
     # first translated word was on screen. This is the number the reader feels.
-    spoken = spoken_estimate(reference, [text for _, _, text in phrases], duration)
+    spoken = []
+    if reference and metadata.get("estimate_spoken", True):
+        spoken = spoken_estimate(reference, [text for _, _, text in phrases], duration)
     asr_lag = [t - estimate for (t, _, _), estimate in zip(phrases, spoken)]
     result["asr_lag_median"] = median(asr_lag)
 
@@ -241,7 +294,7 @@ def main():
     # against the caption whose text contains it.
     e2e_first, e2e_full = [], []
     for item in translated:
-        estimate = spoken_for(item["source"], phrases, spoken)
+        estimate = spoken_for(item["source"], phrases, spoken) if spoken else None
         if estimate is None:
             continue
         start = translating.get(item["line"])
@@ -263,19 +316,25 @@ def main():
     print(json.dumps(result, ensure_ascii=False))
 
     out = sys.stderr
-    print(f"  {name}: WER {result['wer'] * 100:.1f}%  "
-          f"({errors} errors in {len(reference)} words, {len(phrases)} lines)", file=out)
+    if result["wer"] is not None:
+        print(f"  {name}: WER {result['wer'] * 100:.1f}%  "
+              f"({errors} errors in {len(reference)} words, {len(phrases)} lines)", file=out)
+    print(f"  {name}: CER {result['cer'] * 100:.1f}%  "
+          f"({char_errors} errors in {len(reference_chars)} characters)", file=out)
     if russian:
         print(f"  chrF {result['chrf'] * 100:.1f}  cyrillic {result['cyrillic'] * 100:.0f}%  "
               f"units {len(translated)}", file=out)
     details = []
+    if "first_asr_text" in diagnostics:
+        details.append(f"first ASR text {diagnostics['first_asr_text']:.2f} s")
     if "asr_pass_count" in diagnostics:
         details.append(
             f"ASR passes {diagnostics['asr_pass_count']} "
             f"(p50 {diagnostics['asr_pass_p50_ms']:.1f} ms, "
             f"p95 {diagnostics['asr_pass_p95_ms']:.1f} ms)"
         )
-    for key in ("capture_dropped_samples", "downstream_dropped_blocks",
+    for key in ("capture_dropped_samples", "downstream_dropped_blocks", "downstream_dropped_samples",
+                "recognition_model_load_ms", "recognition_injected_delay_ms",
                 "translation_skipped_segments"):
         if key in diagnostics:
             details.append(f"{key}={diagnostics[key]}")
