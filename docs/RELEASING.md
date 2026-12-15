@@ -103,6 +103,17 @@ itself, so check it somewhere else - a second Mac, or at least a second account.
 Step 2 is the one people file issues about. Step 7 is the one that used to
 crash.
 
+For an isolated model download smoke test, point the signed app at an empty
+directory. This cancels an active download, checks partial-file cleanup, and
+verifies a second download against the catalog checksum.
+
+```bash
+app=/path/to/Marswind.app/Contents/MacOS/marswind
+MARSWIND_SELFTEST_MODELS_DIR="$(mktemp -d)" MARSWIND_SELFTEST=retry-download:tiny "$app"
+```
+
+Look for `SELFTEST cancelled tiny` and `SELFTEST PASS installed`.
+
 ## Publishing
 
 ```bash

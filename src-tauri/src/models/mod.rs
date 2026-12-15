@@ -6,8 +6,9 @@
 
 pub mod catalog;
 
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,16 +78,14 @@ struct ProgressEvent {
 
 pub struct ModelStore {
     dir: PathBuf,
-    in_flight: Mutex<HashSet<String>>,
-    cancelled: Mutex<HashSet<String>>,
+    in_flight: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
 }
 
 impl ModelStore {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            in_flight: Mutex::new(HashSet::new()),
-            cancelled: Mutex::new(HashSet::new()),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -131,7 +130,7 @@ impl ModelStore {
                 kind: spec.kind,
                 size_bytes: spec.size_bytes,
                 installed: self.is_installed(spec),
-                downloading: in_flight.contains(spec.id),
+                downloading: in_flight.contains_key(spec.id),
                 recommended: spec.id == recommended_asr || spec.id == recommended_mt,
                 license: spec.license.to_string(),
                 license_url: spec.license_url.to_string(),
@@ -158,7 +157,9 @@ impl ModelStore {
     }
 
     pub fn cancel(&self, id: &str) {
-        self.cancelled.lock().insert(id.to_string());
+        if let Some(cancelled) = self.in_flight.lock().get(id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
     }
 
     pub async fn download(
@@ -168,33 +169,38 @@ impl ModelStore {
     ) -> Result<PathBuf, ModelError> {
         let spec = catalog::find(id).ok_or_else(|| ModelError::Unknown(id.to_string()))?;
 
-        if self.is_installed(spec) {
-            return Ok(self.path_for(spec));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        {
+            let mut in_flight = self.in_flight.lock();
+            if self.is_installed(spec) {
+                return Ok(self.path_for(spec));
+            }
+            let Entry::Vacant(entry) = in_flight.entry(spec.id) else {
+                return Err(ModelError::Download("already downloading".into()));
+            };
+            entry.insert(Arc::clone(&cancelled));
         }
-        if !self.in_flight.lock().insert(spec.id.to_string()) {
-            return Err(ModelError::Download("already downloading".into()));
-        }
-        self.cancelled.lock().remove(spec.id);
 
-        let result = self.download_inner(spec, &app).await;
-
+        let result = self.download_inner(spec, &app, &cancelled).await;
+        let (downloaded_bytes, error) = match &result {
+            Ok(_) => (spec.size_bytes, None),
+            Err(error) => {
+                // Finish cleanup before another attempt can open this path.
+                let _ = std::fs::remove_file(self.partial_path(spec));
+                (0, Some(error.to_string()))
+            }
+        };
         self.in_flight.lock().remove(spec.id);
-        self.cancelled.lock().remove(spec.id);
-
-        if let Err(e) = &result {
-            // Never leave a partial file behind to be misread later.
-            let _ = std::fs::remove_file(self.partial_path(spec));
-            let _ = app.emit(
-                PROGRESS_EVENT,
-                ProgressEvent {
-                    id: spec.id.to_string(),
-                    downloaded_bytes: 0,
-                    total_bytes: spec.size_bytes,
-                    done: true,
-                    error: Some(e.to_string()),
-                },
-            );
-        }
+        let _ = app.emit(
+            PROGRESS_EVENT,
+            ProgressEvent {
+                id: spec.id.to_string(),
+                downloaded_bytes,
+                total_bytes: spec.size_bytes,
+                done: true,
+                error,
+            },
+        );
 
         result
     }
@@ -203,6 +209,7 @@ impl ModelStore {
         &self,
         spec: &ModelSpec,
         app: &AppHandle,
+        cancelled: &AtomicBool,
     ) -> Result<PathBuf, ModelError> {
         std::fs::create_dir_all(&self.dir).map_err(|e| ModelError::Io(e.to_string()))?;
 
@@ -232,7 +239,7 @@ impl ModelStore {
         let mut stream = response.bytes_stream();
 
         while let Some(chunk) = stream.next().await {
-            if self.cancelled.lock().contains(spec.id) {
+            if cancelled.load(Ordering::Relaxed) {
                 return Err(ModelError::Cancelled);
             }
 
@@ -277,19 +284,11 @@ impl ModelStore {
             return Err(ModelError::ChecksumMismatch);
         }
 
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ModelError::Cancelled);
+        }
         std::fs::rename(&partial, &final_path).map_err(|e| ModelError::Io(e.to_string()))?;
         log::info!("installed model {} ({} bytes)", spec.id, downloaded);
-
-        let _ = app.emit(
-            PROGRESS_EVENT,
-            ProgressEvent {
-                id: spec.id.to_string(),
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-                done: true,
-                error: None,
-            },
-        );
 
         Ok(final_path)
     }
@@ -379,6 +378,26 @@ mod tests {
         .unwrap();
 
         assert!(!store.is_installed(spec));
+        std::fs::remove_dir_all(store.directory()).ok();
+    }
+
+    #[test]
+    fn cancellation_belongs_to_the_active_attempt() {
+        let store = temp_store("cancel");
+        let first = Arc::new(AtomicBool::new(false));
+        let other = Arc::new(AtomicBool::new(false));
+        store.in_flight.lock().insert("tiny", Arc::clone(&first));
+        store.in_flight.lock().insert("base", Arc::clone(&other));
+
+        store.cancel("tiny");
+        assert!(first.load(Ordering::Relaxed));
+        assert!(!other.load(Ordering::Relaxed));
+
+        store.in_flight.lock().remove("tiny");
+        store.cancel("tiny");
+        let retry = Arc::new(AtomicBool::new(false));
+        store.in_flight.lock().insert("tiny", Arc::clone(&retry));
+        assert!(!retry.load(Ordering::Relaxed));
         std::fs::remove_dir_all(store.directory()).ok();
     }
 

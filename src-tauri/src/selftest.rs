@@ -8,6 +8,7 @@
 //!   `list`             - print the available audio sources
 //!   `capture:<sec>`    - record system audio to a WAV and report its level
 //!   `download:<id>`    - install a model from the catalog
+//!   `retry-download:<id>` - cancel an in-progress download and retry it
 //!   `asr:<sec>`        - capture and transcribe, printing every phrase
 //!   `pipeline:<sec>`   - capture, transcribe and translate, printing both
 //!   `quit:<sec>`       - start everything and then exit with it still running
@@ -26,7 +27,7 @@ use crate::asr::{AsrConfig, AsrEngine};
 use crate::audio::{AudioEngine, TARGET_SAMPLE_RATE};
 use crate::history::recorder::Recorder;
 use crate::history::Meta;
-use crate::models::{catalog, ModelStore};
+use crate::models::{catalog, ModelError, ModelStore};
 use crate::translate::{language, Engine, TranslateConfig, TranslationEngine};
 
 /// One finished translation, with the two numbers that matter: when its first
@@ -96,6 +97,7 @@ fn dispatch(app: &AppHandle, mode: &str) -> Result<(), String> {
         "list" => list_sources(app),
         "capture" => capture(app, parse_seconds(argument)?),
         "download" => download(app, argument),
+        "retry-download" => retry_download(app, argument),
         "asr" => transcribe(app, parse_seconds(argument)?, false),
         "pipeline" => transcribe(app, parse_seconds(argument)?, true),
         "quit" => quit_while_running(app, parse_seconds(argument)?),
@@ -121,6 +123,39 @@ fn list_sources(app: &AppHandle) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn retry_download(app: &AppHandle, id: &str) -> Result<(), String> {
+    let spec = catalog::find(id).ok_or_else(|| format!("unknown model '{id}'"))?;
+    let store = app.state::<Arc<ModelStore>>();
+    if std::env::var_os("MARSWIND_SELFTEST_MODELS_DIR").is_none() || store.is_installed(spec) {
+        return Err(
+            "retry-download requires an isolated directory and an uninstalled model".into(),
+        );
+    }
+
+    let partial = store.directory().join(format!("{}.part", spec.file_name));
+    let worker_store = Arc::clone(&store);
+    let worker_app = app.clone();
+    let task =
+        tauri::async_runtime::spawn(
+            async move { worker_store.download(spec.id, worker_app).await },
+        );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !partial.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let had_partial = partial.is_file();
+    store.cancel(spec.id);
+    let result = tauri::async_runtime::block_on(task).map_err(|error| error.to_string())?;
+    if !had_partial || !matches!(result, Err(ModelError::Cancelled)) || partial.exists() {
+        return Err(format!(
+            "could not cancel and clean the partial download: {result:?}"
+        ));
+    }
+
+    println!("SELFTEST cancelled {id}; partial file removed");
+    download(app, id)
 }
 
 fn download(app: &AppHandle, model_id: &str) -> Result<(), String> {
