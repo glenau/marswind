@@ -18,7 +18,6 @@ pub struct MonoResampler {
     inner: Option<FftFixedIn<f32>>,
     /// Input samples not yet forming a full chunk.
     pending: Vec<f32>,
-    input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
 }
 
@@ -34,7 +33,6 @@ impl MonoResampler {
             return Ok(Self {
                 inner: None,
                 pending: Vec::new(),
-                input: Vec::new(),
                 output: Vec::new(),
             });
         }
@@ -53,7 +51,6 @@ impl MonoResampler {
         Ok(Self {
             inner: Some(resampler),
             pending: Vec::with_capacity(CHUNK_FRAMES * 2),
-            input: vec![Vec::with_capacity(CHUNK_FRAMES)],
             output: vec![vec![0.0; output_capacity]],
         })
     }
@@ -69,13 +66,11 @@ impl MonoResampler {
         self.pending.extend_from_slice(samples);
 
         while self.pending.len() >= CHUNK_FRAMES {
-            self.input[0].clear();
-            self.input[0].extend_from_slice(&self.pending[..CHUNK_FRAMES]);
+            let input = &self.pending[..CHUNK_FRAMES];
+            let result = resampler.process_into_buffer(&[input], &mut self.output, None);
             self.pending.drain(..CHUNK_FRAMES);
-
-            let (_, written) = resampler
-                .process_into_buffer(&self.input, &mut self.output, None)
-                .map_err(|e| AudioError::Other(format!("resampling failed: {e}")))?;
+            let (_, written) =
+                result.map_err(|e| AudioError::Other(format!("resampling failed: {e}")))?;
 
             out.extend_from_slice(&self.output[0][..written]);
         }

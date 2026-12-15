@@ -430,17 +430,22 @@ fn run(
         }
         fresh_samples = 0;
 
-        // Ask the VAD before whisper: it is a thousand times cheaper and it
-        // keeps silence - where whisper hallucinates - out of the model.
-        let speech = detect_speech(&mut vad, &window)?;
+        // A window of digital silence cannot start a phrase. Skip the VAD
+        // while idle and keep it responsible for pauses during speech.
+        let nothing_pending = row.words.is_empty() && agreement.tentative().is_empty();
+        let speech = if nothing_pending && window.iter().all(|sample| *sample == 0.0) {
+            Speech {
+                total_seconds: 0.0,
+                trailing_silence: seconds(window.len()),
+            }
+        } else {
+            detect_speech(&mut vad, &window)?
+        };
 
         // Silence with nothing part-said behind it: drop all but the tail of the
         // window and wait. Silence with a row still open has to go to whisper -
         // that is how the row gets finished.
-        if speech.total_seconds < MIN_SPEECH_SECONDS
-            && row.words.is_empty()
-            && agreement.tentative().is_empty()
-        {
+        if speech.total_seconds < MIN_SPEECH_SECONDS && nothing_pending {
             let keep = (SILENCE_KEEP_SECONDS * SAMPLE_RATE_F) as usize;
             if window.len() > keep {
                 window.drain(..window.len() - keep);
