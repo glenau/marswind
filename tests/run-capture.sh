@@ -10,7 +10,7 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 BIN=${MARSWIND_BIN:-src-tauri/target/debug/bundle/macos/Marswind.app/Contents/MacOS/marswind}
 if [ ! -x "$BIN" ]; then

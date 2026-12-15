@@ -8,9 +8,8 @@ npm run build:sidecar
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-The first line is a one-off. `src-tauri` bundles the translation worker as a
-Tauri sidecar, so nothing in it compiles - tests included - until that binary
-exists.
+Run the first line on a fresh clone and after changes to the worker.
+`src-tauri` needs the sidecar binary before Cargo can build or test the app.
 
 Everything below is shell and `python3` with nothing but the standard library
 behind it - no `pip install`, no virtualenv. The scoring is a hundred lines of
@@ -26,6 +25,16 @@ They need a built and signed bundle:
 ```bash
 npm run dev:macos
 ```
+
+Quit the app window that the build script opens before running the harness.
+The harness launches its own instance. **Capture** needs system audio recording
+permission. **Recognition** also needs the selected Whisper model and Silero
+VAD. **Pipeline** additionally needs the selected translation model.
+
+Set `MARSWIND_BIN` to the full executable path inside `Marswind.app/Contents/MacOS/`
+to test a signed release bundle or a build under a custom `CARGO_TARGET_DIR`.
+The harness puts self-test history next to its logs. Set
+`MARSWIND_SELFTEST_HISTORY_DIR` to keep that history in a different directory.
 
 ## Capture fidelity
 
@@ -111,10 +120,12 @@ and every conclusion drawn from it was wrong.
 pkill -f "Marswind.app/Contents/MacOS/marswind"
 ```
 
-The tell is `slowest_inference_ms` in the run's `SELFTEST result` line. On this
-hardware with `large-v3-turbo-q5_0` it is 650-850 ms and barely moves. If it is
-above a second, something is sharing the GPU and the run should be thrown away -
-no change to caption length or prompt size moves that number.
+Check `slowest_inference_ms` in the run's `SELFTEST result` line and compare
+against a warm run with the same model and spoken language. Auto performs
+language detection and can exceed a second per pass on the same hardware.
+A cold model load or a downstream queue overflow can also affect the scores.
+See the [performance audit](../docs/PERFORMANCE.md) for profiling and
+comparison commands.
 
 ## The fixtures
 

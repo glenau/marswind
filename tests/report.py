@@ -22,12 +22,26 @@ def median(values):
 
 def load(directory):
     runs = {}
+    failed = False
     for path in sorted(glob.glob(os.path.join(directory, "*.json"))):
-        label = os.path.basename(path).split("-")[0]
-        with open(path) as handle:
-            score = json.load(handle)
-        runs.setdefault((label, score["clip"]), []).append(score)
-    return runs
+        try:
+            with open(path) as handle:
+                score = json.load(handle)
+            clip = score["clip"]
+            suffix = "-" + clip
+            stem = os.path.splitext(os.path.basename(path))[0]
+            label_and_clip, _, run = stem.rpartition("-")
+            if not run.isdigit() or not label_and_clip.endswith(suffix):
+                raise ValueError(f"expected a filename ending in {suffix}-<run>.json")
+            if not isinstance(score["wer"], (int, float)):
+                raise ValueError("expected a numeric WER")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"{path}: could not read score ({error})", file=sys.stderr)
+            failed = True
+            continue
+        label = label_and_clip[:-len(suffix)]
+        runs.setdefault((label, clip), []).append(score)
+    return runs, failed
 
 
 def spread(values):
@@ -46,8 +60,11 @@ def cell(value, scale=1.0, unit="", width=7):
 
 def main():
     runs = {}
+    failed = False
     for directory in sys.argv[1:]:
-        for key, scores in load(directory).items():
+        loaded, directory_failed = load(directory)
+        failed |= directory_failed
+        for key, scores in loaded.items():
             runs.setdefault(key, []).extend(scores)
 
     if not runs:
@@ -62,6 +79,7 @@ def main():
     print("-" * len(header))
 
     for (label, clip), scores in sorted(runs.items()):
+        units = median([s.get("translated_units") for s in scores])
         print(
             f"{label:<10} {clip:<20} "
             f"{cell(median([s['wer'] for s in scores]), 100, '%')} "
@@ -72,21 +90,21 @@ def main():
             f"{cell(median([s.get('tail_lag') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('e2e_first_word_median') for s in scores]), 1, 's', 8)} "
             f"{cell(median([s.get('e2e_complete_median') for s in scores]), 1, 's', 8)} "
-            f"{median([s['translated_units'] for s in scores]):>6}"
+            f"{units if units is not None else '-':>6}"
             + spread([s["wer"] for s in scores])
         )
 
     for label in sorted({label for label, _ in runs}):
         scores = [s for (l, _), group in runs.items() if l == label for s in group]
         print(
-            f"\n{label}: WER median {median([s['wer'] for s in scores]) * 100:.1f}%, "
-            f"chrF median {median([s.get('chrf') for s in scores]) * 100:.1f}, "
-            f"first subtitle {median([s.get('first_subtitle') for s in scores]):.1f}s into the clip, "
-            f"refreshing every {median([s.get('refresh_median') for s in scores]):.1f}s, "
-            f"{median([s.get('first_word_ms_median') for s in scores]) / 1000:.1f}s from a finished "
-            f"line to its first translated word"
+            f"\n{label}: WER median {cell(median([s['wer'] for s in scores]), 100, '%', 0)}, "
+            f"chrF median {cell(median([s.get('chrf') for s in scores]), 100, width=0)}, "
+            f"first subtitle {cell(median([s.get('first_subtitle') for s in scores]), 1, 's', 0)}, "
+            f"refresh {cell(median([s.get('refresh_median') for s in scores]), 1, 's', 0)}, "
+            f"line to first translated word "
+            f"{cell(median([s.get('first_word_ms_median') for s in scores]), 0.001, 's', 0)}"
         )
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

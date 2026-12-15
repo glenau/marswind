@@ -19,6 +19,7 @@ Usage: score.py <name> <selftest.log> [--json]
 import json
 import os
 import re
+import statistics
 import sys
 import wave
 
@@ -108,10 +109,18 @@ TRANSLATED = re.compile(
 TRANSLATED_OLD = re.compile(
     r"SELFTEST translated t=([\d.]+) \[(\d+) ms to first word, (\d+) ms total\] (.*?)  ->  (.*)"
 )
+RESULT = re.compile(
+    r"^SELFTEST result phrases=.*? dropped=(\d+)\b(?: downstream_dropped_blocks=(\d+)\b)?"
+)
+ASR_LOG = re.compile(r"^\[.*\b(DEBUG|INFO|WARN)\s+\S+::asr\]\s+(.*)")
+INFERENCE = re.compile(r"^inference=(\d+)ms\b")
+SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\b")
 
 
 def read_log(path):
     phrases, units, translating, translated = [], [], {}, []
+    asr_passes = []
+    diagnostics = {}
     for line in open(path, errors="replace"):
         if match := PHRASE.search(line):
             phrases.append((float(match.group(1)), int(match.group(2)), match.group(3)))
@@ -138,7 +147,25 @@ def read_log(path):
                 "source": match.group(4),
                 "text": match.group(5),
             })
-    return phrases, units, translating, translated
+        elif match := RESULT.match(line):
+            diagnostics["capture_dropped_samples"] = int(match.group(1))
+            if match.group(2) is not None:
+                diagnostics["downstream_dropped_blocks"] = int(match.group(2))
+        elif match := ASR_LOG.match(line):
+            level, message = match.groups()
+            diagnostics.setdefault("translation_skipped_segments", 0)
+            if level == "DEBUG" and (match := INFERENCE.match(message)):
+                asr_passes.append(int(match.group(1)))
+            elif level == "WARN" and SKIPPED_SEGMENT.match(message):
+                diagnostics["translation_skipped_segments"] += 1
+    if asr_passes:
+        diagnostics["asr_pass_count"] = len(asr_passes)
+        diagnostics["asr_pass_p50_ms"] = statistics.median(asr_passes)
+        diagnostics["asr_pass_p95_ms"] = (
+            statistics.quantiles(asr_passes, n=20, method="inclusive")[18]
+            if len(asr_passes) > 1 else asr_passes[0]
+        )
+    return phrases, units, translating, translated, diagnostics
 
 
 def median(values):
@@ -182,7 +209,7 @@ def main():
     with wave.open(os.path.join(FIXTURES, f"{name}.wav")) as clip:
         duration = clip.getnframes() / clip.getframerate()
 
-    phrases, units, translating, translated = read_log(log)
+    phrases, units, translating, translated, diagnostics = read_log(log)
 
     hypothesis = words_of(" ".join(text for _, _, text in phrases))
     errors = edit_distance(reference, hypothesis)
@@ -231,6 +258,7 @@ def main():
     result["first_subtitle"] = starts[0] if starts else None
     result["refresh_median"] = median([b - a for a, b in zip(starts, starts[1:])])
     result["tail_lag"] = (translated[-1]["t"] - duration) if translated else None
+    result.update(diagnostics)
 
     print(json.dumps(result, ensure_ascii=False))
 
@@ -240,6 +268,19 @@ def main():
     if russian:
         print(f"  chrF {result['chrf'] * 100:.1f}  cyrillic {result['cyrillic'] * 100:.0f}%  "
               f"units {len(translated)}", file=out)
+    details = []
+    if "asr_pass_count" in diagnostics:
+        details.append(
+            f"ASR passes {diagnostics['asr_pass_count']} "
+            f"(p50 {diagnostics['asr_pass_p50_ms']:.1f} ms, "
+            f"p95 {diagnostics['asr_pass_p95_ms']:.1f} ms)"
+        )
+    for key in ("capture_dropped_samples", "downstream_dropped_blocks",
+                "translation_skipped_segments"):
+        if key in diagnostics:
+            details.append(f"{key}={diagnostics[key]}")
+    if details:
+        print("  " + "  ".join(details), file=out)
     for t, ms, text in phrases:
         print(f"    ASR  t={t:6.2f} [{ms:4d} ms] {text}", file=out)
     for item in translated:

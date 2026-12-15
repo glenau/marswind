@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 MODEL=${MARSWIND_TEST_MODEL:-large-v3-turbo-q5_0}
 RUNS=3
@@ -45,10 +45,11 @@ fi
 
 
 if [ ${#names[@]} -eq 0 ]; then
-	names=($(python3 -c "
+	fixtures=$(python3 -c "
 import json
 print(' '.join(e['name'] for e in json.load(open('tests/fixtures/manifest.json'))))
-"))
+") || exit 1
+	IFS=' ' read -r -a names <<< "$fixtures"
 fi
 
 work=$(mktemp -d)
@@ -78,6 +79,7 @@ with wave.open(sys.argv[1]) as w:
 		MARSWIND_SELFTEST="asr:$seconds" \
 			MARSWIND_SELFTEST_MODEL="$MODEL" \
 			MARSWIND_SELFTEST_PLAY="$audio" \
+			MARSWIND_SELFTEST_HISTORY_DIR="${MARSWIND_SELFTEST_HISTORY_DIR:-$work/history}" \
 			"$BIN" >"$log" 2>&1
 		score=$(python3 tests/wer.py "$reference" "$log" 2>"$work/$name-$run.detail")
 		scores+=("${score:-1.0}")

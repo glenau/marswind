@@ -61,8 +61,11 @@ pub fn spawn(app: AppHandle, mode: String) {
 }
 
 fn dispatch(app: &AppHandle, mode: &str) -> Result<(), String> {
-    let (kind, argument) = mode.split_once(':').unwrap_or(("capture", mode));
-
+    let (kind, argument) = match mode.split_once(':') {
+        Some(parts) => parts,
+        None if mode == "list" => ("list", ""),
+        None => ("capture", mode),
+    };
     match kind {
         "list" => list_sources(app),
         "capture" => capture(app, parse_seconds(argument)?),
@@ -345,8 +348,8 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
         let _ = app.state::<TranslationEngine>().stop();
     }
     let _ = asr.stop();
-    let dropped = audio.state().dropped_samples;
     let _ = audio.stop();
+    let capture = audio.state();
 
     match app.state::<Recorder>().stop(app) {
         Ok(Some(id)) => println!("SELFTEST session saved {id}"),
@@ -358,12 +361,13 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     let words: usize = phrases.iter().map(|p| p.split_whitespace().count()).sum();
 
     println!(
-        "SELFTEST result phrases={} words={} updates={} slowest_inference_ms={} dropped={}",
+        "SELFTEST result phrases={} words={} updates={} slowest_inference_ms={} dropped={} downstream_dropped_blocks={}",
         phrases.len(),
         words,
         updates.load(Ordering::Relaxed),
         slowest.load(Ordering::Relaxed),
-        dropped
+        capture.dropped_samples,
+        capture.downstream_dropped_blocks
     );
 
     if phrases.is_empty() {

@@ -71,21 +71,26 @@ pub fn run() {
                 let _ = window.set_focus();
             }
 
-            let models_dir = app
+            let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join("models");
-            app.manage(Arc::new(ModelStore::new(models_dir)));
+                .unwrap_or_else(|_| std::env::temp_dir());
 
-            let transcripts_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join("transcripts");
+            let selftest = std::env::var("MARSWIND_SELFTEST").ok();
+            let selftest_dir = |key| {
+                selftest
+                    .as_ref()
+                    .and_then(|_| std::env::var_os(key))
+                    .map(std::path::PathBuf::from)
+            };
+            let models_dir = selftest_dir("MARSWIND_SELFTEST_MODELS_DIR")
+                .unwrap_or_else(|| data_dir.join("models"));
+            let transcripts_dir = selftest_dir("MARSWIND_SELFTEST_HISTORY_DIR")
+                .unwrap_or_else(|| data_dir.join("transcripts"));
+            app.manage(Arc::new(ModelStore::new(models_dir)));
             app.manage(Arc::new(HistoryStore::new(transcripts_dir)));
 
-            if let Ok(mode) = std::env::var("MARSWIND_SELFTEST") {
+            if let Some(mode) = selftest {
                 selftest::spawn(app.handle().clone(), mode);
             }
             Ok(())
