@@ -111,7 +111,7 @@ export const strings = {
   // Models
   "models.title": "Models",
   "models.note":
-    "Everything runs on this machine, so every model is a file on this disk. Install one for recognition and one for translation.",
+    "Install a recognition model for captions. Its download includes Silero voice detection. Add a translation model if you want translations.",
   "models.onDisk": "on disk",
   "models.forRecognition": "recognition",
   "models.forTranslation": "translation",

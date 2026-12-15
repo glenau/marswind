@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   /**
    * Settings, as a view filling the window rather than a dialog floating over
    * it. There is nothing to see behind it while it is open, so a modal only
@@ -67,12 +68,11 @@
     { id: "about", label: "settings.about", icon: "about" },
   ];
 
-  let section = $state<Section>("general");
-
   const installedAsr = $derived(models.filter((m) => m.kind === "asr" && m.installed));
   const installedMt = $derived(models.filter((m) => m.kind === "mt" && m.installed));
   const vadInstalled = $derived(models.some((m) => m.kind === "vad" && m.installed));
   const selectedSource = $derived(sources.find((s) => s.id === source));
+  let section = $state<Section>(untrack(() => installedAsr.length && vadInstalled ? "general" : "models"));
 </script>
 
 <ViewHeader icon="settings" title={t("action.settings")}>

@@ -101,7 +101,7 @@ const it: Dictionary = {
 
     "models.title": "Modelli",
     "models.note":
-      "Tutto gira su questa macchina, quindi ogni modello è un file su questo disco. Installane uno per il riconoscimento e uno per la traduzione.",
+      "Installa un modello di riconoscimento per i sottotitoli. Verrà scaricato insieme al rilevatore vocale Silero. Per tradurre, aggiungi un modello di traduzione.",
     "models.onDisk": "sul disco",
     "models.forRecognition": "riconoscimento",
     "models.forTranslation": "traduzione",

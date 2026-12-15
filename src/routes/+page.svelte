@@ -96,6 +96,7 @@
   const recognizing = $derived(asr?.running ?? false);
   const translating = $derived(translation?.running ?? false);
   const running = $derived(capturing);
+  const vadInstalled = $derived(models.some((model) => model.kind === "vad" && model.installed));
   const targetName = $derived(languages.find((l) => l.code === targetLanguage)?.endonym ?? "");
   const sourceName = $derived(SPOKEN_LANGUAGES.find((l) => l.code === spokenLanguage)?.name ?? "");
   /// The transcript is always two columns while translation is switched on,
@@ -127,7 +128,7 @@
       languages = await listLanguages();
       await Promise.all([refreshSources(), refreshModels(), refreshState()]);
       // Nothing is set up on a first run, so the settings are where to start.
-      if (!asrModel) view = "settings";
+      if (!asrModel || !vadInstalled) view = "settings";
     } catch (e) {
       error = String(e);
       view = "settings";
@@ -200,6 +201,11 @@
    */
   async function toggleRun() {
     error = "";
+    if (!running && (!asrModel || !vadInstalled)) {
+      view = "settings";
+      error = t(asrModel ? "settings.needVad" : "settings.needAsr");
+      return;
+    }
     busy = true;
     try {
       if (running) {

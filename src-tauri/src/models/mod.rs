@@ -117,7 +117,9 @@ impl ModelStore {
     }
 
     pub fn list(&self) -> Vec<ModelStatus> {
-        let recommended = catalog::recommended_asr(total_memory_bytes());
+        let memory = total_memory_bytes();
+        let recommended_asr = catalog::recommended_asr(memory);
+        let recommended_mt = catalog::recommended_mt(memory);
         let in_flight = self.in_flight.lock();
 
         catalog::CATALOG
@@ -130,7 +132,7 @@ impl ModelStore {
                 size_bytes: spec.size_bytes,
                 installed: self.is_installed(spec),
                 downloading: in_flight.contains(spec.id),
-                recommended: spec.id == recommended,
+                recommended: spec.id == recommended_asr || spec.id == recommended_mt,
                 license: spec.license.to_string(),
                 license_url: spec.license_url.to_string(),
             })

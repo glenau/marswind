@@ -61,27 +61,39 @@
 
       if (failure) error = `${id}: ${failure}`;
       if (done) {
-        const { [id]: _removed, ...rest } = progress;
-        progress = rest;
+        delete progress[id];
         await refresh();
         onchange?.();
       } else {
-        progress = { ...progress, [id]: { done: downloadedBytes, total: totalBytes } };
+        progress[id] = { done: downloadedBytes, total: totalBytes };
       }
     });
   });
 
   onDestroy(() => unlisten?.());
 
-  async function download(model: ModelStatus) {
-    error = "";
-    progress = { ...progress, [model.id]: { done: 0, total: model.sizeBytes } };
+  async function downloadWithProgress(model: ModelStatus) {
+    progress[model.id] = { done: 0, total: model.sizeBytes };
     try {
       await downloadModel(model.id);
+    } finally {
+      delete progress[model.id];
+    }
+  }
+
+  async function download(model: ModelStatus) {
+    error = "";
+    try {
+      await downloadWithProgress(model);
+      if (model.kind === "asr") {
+        await refresh();
+        const vad = models.find((entry) => entry.kind === "vad");
+        if (vad && !vad.installed && !vad.downloading && !progress[vad.id]) {
+          await downloadWithProgress(vad);
+        }
+      }
     } catch (e) {
       error = String(e);
-      const { [model.id]: _removed, ...rest } = progress;
-      progress = rest;
     }
     await refresh();
     onchange?.();
@@ -114,7 +126,8 @@
     <p class="group-label">{t(group.label)}</p>
     <ul>
       {#each group.models as model (model.id)}
-        {@const active = progress[model.id]}
+        {@const active = progress[model.id] ??
+          (model.downloading && !model.installed ? { done: 0, total: model.sizeBytes } : undefined)}
         <li>
           <div class="info">
             <div class="title">

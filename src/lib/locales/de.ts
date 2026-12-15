@@ -101,7 +101,7 @@ const de: Dictionary = {
 
     "models.title": "Modelle",
     "models.note":
-      "Alles läuft auf diesem Rechner, also ist jedes Modell eine Datei auf dieser Festplatte. Installieren Sie eines für die Erkennung und eines für die Übersetzung.",
+      "Installieren Sie ein Erkennungsmodell für Untertitel. Silero zur Erkennung von Sprachaktivität wird mitgeladen. Für Übersetzungen benötigen Sie zusätzlich ein Übersetzungsmodell.",
     "models.onDisk": "auf der Festplatte",
     "models.forRecognition": "Erkennung",
     "models.forTranslation": "Übersetzung",

@@ -100,7 +100,7 @@ const tr: Dictionary = {
 
     "models.title": "Modeller",
     "models.note":
-      "Her şey bu makinede çalışır, yani her model bu diskteki bir dosyadır. Biri tanıma, biri çeviri için olmak üzere iki model kurun.",
+      "Altyazılar için bir konuşma tanıma modeli kurun. Silero konuşma algılama modeli de birlikte indirilir. Çeviri istiyorsanız bir çeviri modeli de kurun.",
     "models.onDisk": "diskte",
     "models.forRecognition": "tanıma",
     "models.forTranslation": "çeviri",

@@ -101,7 +101,7 @@ const pl: Dictionary = {
 
     "models.title": "Modele",
     "models.note":
-      "Wszystko działa na tym komputerze, więc każdy model to plik na tym dysku. Zainstaluj jeden do rozpoznawania i jeden do tłumaczenia.",
+      "Aby wyświetlać napisy, zainstaluj model rozpoznawania mowy. Razem z nim zostanie pobrany detektor aktywności głosowej Silero. Do tłumaczenia zainstaluj też model tłumaczenia.",
     "models.onDisk": "na dysku",
     "models.forRecognition": "rozpoznawanie",
     "models.forTranslation": "tłumaczenie",

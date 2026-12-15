@@ -98,7 +98,7 @@ const ko: Dictionary = {
 
     "models.title": "모델",
     "models.note":
-      "모든 것이 이 기기에서 돌아가므로 모델은 전부 이 디스크의 파일입니다. 인식용 하나, 번역용 하나를 설치하세요.",
+      "자막을 보려면 음성 인식 모델을 설치하세요. 음성 구간 감지 모델인 Silero도 함께 다운로드됩니다. 번역이 필요하면 번역 모델을 추가로 설치하세요.",
     "models.onDisk": "디스크 사용 중",
     "models.forRecognition": "인식",
     "models.forTranslation": "번역",

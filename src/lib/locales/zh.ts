@@ -96,7 +96,7 @@ const zh: Dictionary = {
 
     "models.title": "模型",
     "models.note":
-      "一切都在本机运行，所以每个模型都是这块硬盘上的一个文件。请各装一个：一个用于识别，一个用于翻译。",
+      "要显示字幕，请安装一个语音识别模型。语音活动检测模型 Silero 会一并下载。如需翻译，再安装一个翻译模型。",
     "models.onDisk": "已占用磁盘",
     "models.forRecognition": "识别",
     "models.forTranslation": "翻译",

@@ -99,7 +99,7 @@ const ja: Dictionary = {
 
     "models.title": "モデル",
     "models.note":
-      "すべてこの機械の中で動くので、モデルはどれもこのディスク上のファイルです。認識用に一つ、翻訳用に一つ入れてください。",
+      "字幕を表示するには音声認識モデルをインストールしてください。音声区間検出モデルの Silero も一緒にダウンロードされます。翻訳が必要な場合は翻訳モデルも追加してください。",
     "models.onDisk": "をディスクで使用中",
     "models.forRecognition": "認識",
     "models.forTranslation": "翻訳",

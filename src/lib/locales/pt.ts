@@ -101,7 +101,7 @@ const pt: Dictionary = {
 
     "models.title": "Modelos",
     "models.note":
-      "Tudo corre nesta máquina, por isso cada modelo é um ficheiro neste disco. Instale um para reconhecer e outro para traduzir.",
+      "Para ver legendas, instale um modelo de reconhecimento. O detetor de voz Silero é descarregado juntamente com ele. Se quiser traduzir, instale também um modelo de tradução.",
     "models.onDisk": "no disco",
     "models.forRecognition": "reconhecimento",
     "models.forTranslation": "tradução",
