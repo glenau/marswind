@@ -10,7 +10,8 @@ pub mod update;
 
 use std::sync::Arc;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use serde::Serialize;
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use asr::AsrEngine;
 use audio::AudioEngine;
@@ -19,6 +20,29 @@ use history::HistoryStore;
 use models::ModelStore;
 use samples::SamplePlayer;
 use translate::TranslationEngine;
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(tag = "phase", rename_all = "lowercase")]
+pub enum WorkerPhase {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed {
+        error: String,
+    },
+}
+
+impl WorkerPhase {
+    fn is_running(&self) -> bool {
+        matches!(self, Self::Loading | Self::Ready)
+    }
+
+    fn publish(self, app: &tauri::AppHandle, phase: &parking_lot::Mutex<Self>) {
+        *phase.lock() = self;
+        let _ = app.emit("pipeline://state", ());
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

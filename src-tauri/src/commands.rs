@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::asr::{AsrConfig, AsrEngine, AsrError, AsrState};
 use crate::audio::{AudioEngine, AudioError, CaptureFormat, CaptureState, SourceInfo};
@@ -31,16 +31,16 @@ pub fn start_capture(
 }
 
 #[tauri::command]
-pub fn stop_capture(
-    engine: State<'_, AudioEngine>,
-    asr: State<'_, AsrEngine>,
-    translation: State<'_, TranslationEngine>,
-) -> Result<(), AudioError> {
-    // Recognition and translation without audio are just loaded models burning
-    // memory.
-    let _ = translation.stop();
-    let _ = asr.stop();
-    engine.stop()
+pub async fn stop_capture(app: AppHandle) -> Result<(), AudioError> {
+    // Joining a worker can take as long as its current native model call.
+    // Keep that wait off the event loop so the user can see the stop in progress.
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app.state::<TranslationEngine>().stop();
+        let _ = app.state::<AsrEngine>().stop();
+        app.state::<AudioEngine>().stop()
+    })
+    .await
+    .map_err(|error| AudioError::Other(error.to_string()))?
 }
 
 #[tauri::command]
@@ -113,7 +113,7 @@ pub fn start_recognition(
 
     asr.start(
         app,
-        audio.subscribe(),
+        audio.subscribe().map_err(|_| AsrError::CaptureNotRunning)?,
         AsrConfig {
             model_path,
             vad_model_path,
@@ -144,15 +144,16 @@ pub fn translate_state(translation: State<'_, TranslationEngine>) -> TranslateSt
 #[tauri::command]
 pub fn start_translation(
     app: AppHandle,
+    audio: State<'_, AudioEngine>,
     asr: State<'_, AsrEngine>,
     translation: State<'_, TranslationEngine>,
     store: State<'_, Arc<ModelStore>>,
     model_id: String,
     target_language: String,
 ) -> Result<(), TranslateError> {
-    if !asr.state().running {
+    if !audio.state().running {
         return Err(TranslateError::Other(
-            "recognition must be running before translation".into(),
+            "audio capture must be running before translation".into(),
         ));
     }
 

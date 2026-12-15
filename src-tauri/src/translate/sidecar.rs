@@ -12,7 +12,10 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::language::Language;
@@ -58,15 +61,49 @@ impl Serialize for Pair {
     }
 }
 
+/// Shared with the controller so Stop can interrupt a blocked greeting or reply.
+#[derive(Default)]
+pub(super) struct SidecarProcess(Mutex<Option<Child>>);
+
+impl SidecarProcess {
+    fn publish(&self, child: Child, stop: &AtomicBool) -> bool {
+        let mut slot = self.0.lock();
+        if stop.load(Ordering::Relaxed) {
+            drop(slot);
+            Self::terminate(child);
+            return false;
+        }
+        *slot = Some(child);
+        true
+    }
+
+    pub(super) fn stop(&self) {
+        let child = self.0.lock().take();
+        if let Some(child) = child {
+            Self::terminate(child);
+        }
+    }
+
+    fn terminate(mut child: Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 pub struct SidecarTranslator {
-    child: Child,
+    process: Arc<SidecarProcess>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
 }
 
 impl SidecarTranslator {
-    pub fn spawn(model: &Path, threads: i32) -> Result<Self, TranslateError> {
+    pub(super) fn spawn(
+        model: &Path,
+        threads: i32,
+        process: Arc<SidecarProcess>,
+        stop: &AtomicBool,
+    ) -> Result<Self, TranslateError> {
         let binary = locate_binary()?;
         log::info!("starting the translation worker at {}", binary.display());
 
@@ -83,18 +120,22 @@ impl SidecarTranslator {
                 TranslateError::Load(format!("could not start {}: {e}", binary.display()))
             })?;
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| TranslateError::Load("the worker has no stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| TranslateError::Load("the worker has no stdout".into()))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            SidecarProcess::terminate(child);
+            return Err(TranslateError::Load(
+                "the worker has no stdin or stdout".into(),
+            ));
+        };
+        let stderr = child.stderr.take();
+        if !process.publish(child, stop) {
+            return Err(TranslateError::Load(
+                "the worker was stopped during startup".into(),
+            ));
+        }
 
         // llama.cpp is chatty on stderr. Draining it into the log keeps the
         // pipe from filling up and stalling the worker mid-sentence.
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = stderr {
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     log::debug!("translator: {line}");
@@ -103,7 +144,7 @@ impl SidecarTranslator {
         }
 
         let mut translator = Self {
-            child,
+            process,
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
@@ -144,11 +185,7 @@ impl SidecarTranslator {
 
 impl Drop for SidecarTranslator {
     fn drop(&mut self) {
-        // Closing stdin ends the worker's read loop; the kill is for a worker
-        // stuck mid-generation.
-        let _ = self.stdin.flush();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.process.stop();
     }
 }
 
@@ -275,6 +312,48 @@ fn target_triple() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_process_unblocks_an_unready_sidecar() {
+        use std::{sync::mpsc, time::Duration};
+
+        let process = Arc::new(SidecarProcess::default());
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        assert!(process.publish(child, &AtomicBool::new(false)));
+
+        let mut translator = SidecarTranslator {
+            process: Arc::clone(&process),
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        let (done, ready) = mpsc::channel();
+        let reader = std::thread::spawn(move || done.send(translator.wait_until_ready()).unwrap());
+        process.stop();
+        assert!(matches!(
+            ready.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Err(TranslateError::Load(_))
+        ));
+        reader.join().unwrap();
+        assert!(process.0.lock().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_started_after_stop_is_reaped_without_becoming_active() {
+        let process = SidecarProcess::default();
+        let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        assert!(!process.publish(child, &AtomicBool::new(true)));
+        assert!(process.0.lock().is_none());
+    }
 
     #[test]
     fn a_request_serialises_with_the_language_name() {

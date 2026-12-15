@@ -20,7 +20,7 @@
   import { HOMEPAGE } from "./api";
   import type { Translate } from "./i18n";
 
-  export type Stage = { label: string; running: boolean; detail: string };
+  export type Stage = { label: string; running: boolean; detail: string; note?: string };
 
   let {
     stages,
@@ -45,11 +45,12 @@
     <Icon name="github" size="1.0625rem" />
   </button>
 
-  <div class="stages">
+  <div class="stages" aria-live="polite">
     {#each stages as stage (stage.label)}
       <span class="pill" class:on={stage.running} title={stage.detail}>
         <span class="dot"></span>
         {stage.label}
+        {#if stage.note}<span>{stage.note}</span>{/if}
       </span>
     {/each}
   </div>
@@ -106,7 +107,7 @@
     min-width: 0;
   }
 
-  /* Only the dot changes when a stage comes up, so nothing on the row moves. */
+  /* The dot marks readiness. Loading and failures have a visible label. */
   .pill {
     display: inline-flex;
     align-items: center;

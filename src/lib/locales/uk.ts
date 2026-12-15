@@ -7,6 +7,8 @@ const uk: Dictionary = {
     "stage.translation": "Переклад",
     "stage.notCapturing": "Не записується",
     "stage.notRunning": "Не запущено",
+    "stage.loadingModel": "Завантаження моделі…",
+    "stage.failed": "Помилка",
     "meter.level": "Рівень звуку",
     "action.start": "Почати",
     "action.stop": "Зупинити",

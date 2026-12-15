@@ -7,6 +7,8 @@ const ja: Dictionary = {
     "stage.translation": "翻訳",
     "stage.notCapturing": "取り込みなし",
     "stage.notRunning": "停止中",
+    "stage.loadingModel": "モデルを読み込み中…",
+    "stage.failed": "エラー",
     "meter.level": "入力レベル",
     "action.start": "聞き取りを開始",
     "action.stop": "停止",

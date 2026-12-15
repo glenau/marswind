@@ -34,6 +34,7 @@ export type CaptureState = {
   sourceName: string | null;
   format: CaptureFormat | null;
   droppedSamples: number;
+  downstreamDroppedSamples: number;
   recording: boolean;
 };
 
@@ -53,7 +54,11 @@ export type ModelStatus = {
   licenseUrl: string;
 };
 
-export type AsrState = {
+type WorkerPhase =
+  | { phase: "idle" | "loading" | "ready" }
+  | { phase: "failed"; error: string };
+
+export type AsrState = WorkerPhase & {
   running: boolean;
   modelId: string | null;
   language: string | null;
@@ -65,7 +70,7 @@ export type Language = {
   endonym: string;
 };
 
-export type TranslateState = {
+export type TranslateState = WorkerPhase & {
   running: boolean;
   engine: string | null;
   modelId: string | null;

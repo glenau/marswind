@@ -19,7 +19,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::asr::Caption;
+use crate::asr::{skip_reporter, Caption};
+use crate::WorkerPhase;
 use language::Language;
 
 /// How much of the conversation is carried into the next prompt, in characters
@@ -108,6 +109,8 @@ pub struct TranslateConfig {
 #[serde(rename_all = "camelCase")]
 pub struct TranslateState {
     pub running: bool,
+    #[serde(flatten)]
+    pub phase: WorkerPhase,
     pub engine: Option<Engine>,
     pub model_id: Option<String>,
     pub target_language: Option<String>,
@@ -142,6 +145,8 @@ struct PartialEvent {
 struct Running {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    phase: Arc<Mutex<WorkerPhase>>,
+    process: Arc<sidecar::SidecarProcess>,
     engine: Engine,
     model_id: String,
     target_language: String,
@@ -149,6 +154,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct TranslationEngine {
+    lifecycle: Mutex<()>,
     running: Mutex<Option<Running>>,
 }
 
@@ -159,8 +165,13 @@ impl TranslationEngine {
 
     pub fn state(&self) -> TranslateState {
         let running = self.running.lock();
+        let phase = running
+            .as_ref()
+            .map(|r| r.phase.lock().clone())
+            .unwrap_or_default();
         TranslateState {
-            running: running.is_some(),
+            running: phase.is_running(),
+            phase,
             engine: running.as_ref().map(|r| r.engine),
             model_id: running.as_ref().map(|r| r.model_id.clone()),
             target_language: running.as_ref().map(|r| r.target_language.clone()),
@@ -173,17 +184,29 @@ impl TranslationEngine {
         captions: Receiver<Caption>,
         config: TranslateConfig,
     ) -> Result<(), TranslateError> {
+        let _lifecycle = self.lifecycle.lock();
         let mut running = self.running.lock();
         if running.is_some() {
             return Err(TranslateError::AlreadyRunning);
         }
 
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = spawn_worker(app, captions, config.clone(), Arc::clone(&stop))?;
+        let phase = Arc::new(Mutex::new(WorkerPhase::Loading));
+        let process = Arc::new(sidecar::SidecarProcess::default());
+        let handle = spawn_worker(
+            app,
+            captions,
+            config.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&phase),
+            Arc::clone(&process),
+        )?;
 
         *running = Some(Running {
             stop,
             handle: Some(handle),
+            phase,
+            process,
             engine: config.engine,
             model_id: config.model_id,
             target_language: config.target.code.to_string(),
@@ -193,12 +216,13 @@ impl TranslationEngine {
     }
 
     pub fn stop(&self) -> Result<(), TranslateError> {
-        let mut guard = self.running.lock();
-        let Some(mut running) = guard.take() else {
+        let _lifecycle = self.lifecycle.lock();
+        let Some(mut running) = self.running.lock().take() else {
             return Err(TranslateError::NotRunning);
         };
 
         running.stop.store(true, Ordering::Relaxed);
+        running.process.stop();
         if let Some(handle) = running.handle.take() {
             let _ = handle.join();
         }
@@ -218,12 +242,30 @@ fn spawn_worker(
     captions: Receiver<Caption>,
     config: TranslateConfig,
     stop: Arc<AtomicBool>,
+    phase: Arc<Mutex<WorkerPhase>>,
+    process: Arc<sidecar::SidecarProcess>,
 ) -> Result<JoinHandle<()>, TranslateError> {
     std::thread::Builder::new()
         .name("marswind-translate".into())
         .spawn(move || {
-            if let Err(e) = run(&app, captions, &config, &stop) {
-                log::error!("translation stopped with an error: {e}");
+            let result = run(&app, &captions, &config, &stop, &phase, process);
+            if !stop.load(Ordering::Relaxed) {
+                let error = result
+                    .err()
+                    .map_or_else(|| "recognition ended".into(), |error| error.to_string());
+                log::error!("translation stopped with an error: {error}");
+                WorkerPhase::Failed { error }.publish(&app, &phase);
+
+                // Recognition can continue. Settle the translation cells for
+                // captions already queued or emitted after this failure.
+                let mut skip = skip_reporter(&app);
+                while !stop.load(Ordering::Relaxed) {
+                    match captions.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(caption) => skip(caption.line, caption.seq),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
             }
         })
         .map_err(|e| TranslateError::Other(format!("could not start the translation thread: {e}")))
@@ -231,18 +273,26 @@ fn spawn_worker(
 
 fn run(
     app: &AppHandle,
-    captions: Receiver<Caption>,
+    captions: &Receiver<Caption>,
     config: &TranslateConfig,
     stop: &AtomicBool,
+    phase: &Mutex<WorkerPhase>,
+    process: Arc<sidecar::SidecarProcess>,
 ) -> Result<(), TranslateError> {
     let loading = Instant::now();
     let mut translator: Box<dyn Translator> = match config.engine {
         Engine::Llm => Box::new(sidecar::SidecarTranslator::spawn(
             &config.model_path,
             recommended_threads(),
+            process,
+            stop,
         )?),
     };
 
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    WorkerPhase::Ready.publish(app, phase);
     log::info!(
         "translation started: engine={} model={} target={} in {:?}",
         translator.name(),
@@ -290,7 +340,11 @@ fn run(
             match translator.translate(&caption.text, &history, config.target, &mut on_delta) {
                 Ok(text) => text,
                 Err(e) => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     log::error!("could not translate a caption: {e}");
+                    skip_reporter(app)(caption.line, caption.seq);
                     continue;
                 }
             };
@@ -299,6 +353,7 @@ fn run(
             .unwrap_or_else(|| started.elapsed().as_millis() as u64);
 
         if translated.is_empty() {
+            skip_reporter(app)(caption.line, caption.seq);
             continue;
         }
 

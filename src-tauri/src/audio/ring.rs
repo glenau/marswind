@@ -11,6 +11,8 @@ pub struct AudioRing {
     write: usize,
     /// Number of valid samples, saturating at capacity.
     filled: usize,
+    /// Absolute position after the newest sample, including overwritten audio.
+    end: u64,
 }
 
 impl AudioRing {
@@ -20,6 +22,7 @@ impl AudioRing {
             buf: vec![0.0; capacity],
             write: 0,
             filled: 0,
+            end: 0,
         }
     }
 
@@ -38,10 +41,12 @@ impl AudioRing {
     pub fn clear(&mut self) {
         self.write = 0;
         self.filled = 0;
+        self.end = 0;
     }
 
     pub fn push_slice(&mut self, samples: &[f32]) {
         let cap = self.buf.len();
+        self.end += samples.len() as u64;
 
         // A burst larger than the whole ring can only leave its tail behind.
         let samples = if samples.len() > cap {
@@ -66,16 +71,29 @@ impl AudioRing {
     pub fn read_last(&self, n: usize, out: &mut Vec<f32>) -> usize {
         let n = n.min(self.filled);
         out.clear();
+        let mut cursor = self.end - n as u64;
+        self.read_from(&mut cursor, n, out).0
+    }
+
+    /// Appends up to `limit` samples and advances the absolute cursor. The
+    /// second result counts samples overwritten before this reader reached them.
+    pub fn read_from(&self, cursor: &mut u64, limit: usize, out: &mut Vec<f32>) -> (usize, u64) {
+        let oldest = self.end - self.filled as u64;
+        let skipped = oldest.saturating_sub(*cursor);
+        *cursor += skipped;
+        let available = (self.end - *cursor) as usize;
+        let n = available.min(limit);
         out.reserve(n);
 
         let cap = self.buf.len();
-        let start = (self.write + cap - n) % cap;
+        let start = (self.write + cap - available) % cap;
         let first = (cap - start).min(n);
         out.extend_from_slice(&self.buf[start..start + first]);
         if n > first {
             out.extend_from_slice(&self.buf[..n - first]);
         }
-        n
+        *cursor += n as u64;
+        (n, skipped)
     }
 }
 
@@ -123,5 +141,29 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(ring.read_last(5, &mut out), 2);
         assert_eq!(out, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn reads_buffered_and_live_samples_in_order_across_writes() {
+        let mut ring = AudioRing::new(8);
+        let mut cursor = 0;
+        let mut out = Vec::new();
+        ring.push_slice(&[0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(ring.read_from(&mut cursor, 2, &mut out), (2, 0));
+        ring.push_slice(&[4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        assert_eq!(ring.read_from(&mut cursor, 8, &mut out), (8, 0));
+        assert_eq!(ring.read_from(&mut cursor, 8, &mut out), (0, 0));
+        assert_eq!(out, (0..10).map(|sample| sample as f32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn counts_overwritten_samples_once_after_an_oversized_write() {
+        let mut ring = AudioRing::new(3);
+        let mut cursor = 0;
+        let mut out = Vec::new();
+        ring.push_slice(&[0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(ring.read_from(&mut cursor, 2, &mut out), (2, 2));
+        assert_eq!(ring.read_from(&mut cursor, 2, &mut out), (1, 0));
+        assert_eq!(out, vec![2.0, 3.0, 4.0]);
     }
 }

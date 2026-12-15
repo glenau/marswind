@@ -15,7 +15,7 @@
 //! A bare number is shorthand for `capture:<sec>`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,32 @@ fn median(values: &[u64]) -> u64 {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
     sorted[sorted.len() / 2]
+}
+
+/// Keeps the recognition worker from consuming audio for a repeatable startup
+/// benchmark. Model loading is measured separately from the injected delay.
+pub(crate) fn delay_recognition(model_load: Duration, stop: &AtomicBool) {
+    if std::env::var_os("MARSWIND_SELFTEST").is_none() {
+        return;
+    }
+    let injected_ms = std::env::var("MARSWIND_SELFTEST_ASR_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .filter(|ms| *ms <= 30_000)
+        .unwrap_or(0);
+    println!(
+        "SELFTEST recognition startup model_load_ms={} injected_delay_ms={injected_ms}",
+        model_load.as_millis()
+    );
+    let delay = Duration::from_millis(injected_ms);
+    let started = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        let remaining = delay.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
 }
 
 pub fn spawn(app: AppHandle, mode: String) {
@@ -267,20 +293,6 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     audio
         .start(app.clone(), &source)
         .map_err(|e| e.to_string())?;
-    asr.start(
-        app.clone(),
-        audio.subscribe(),
-        AsrConfig {
-            model_path,
-            vad_model_path,
-            model_id,
-            language: std::env::var("MARSWIND_SELFTEST_LANGUAGE")
-                .ok()
-                .or_else(|| Some("en".to_string())),
-            use_prompt: std::env::var("MARSWIND_SELFTEST_NO_PROMPT").is_err(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
 
     if with_translation {
         let translation = app.state::<TranslationEngine>();
@@ -330,6 +342,21 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
         .map_err(|e| e.to_string())?;
     println!("SELFTEST session {session}");
 
+    asr.start(
+        app.clone(),
+        audio.subscribe().map_err(|e| e.to_string())?,
+        AsrConfig {
+            model_path,
+            vad_model_path,
+            model_id,
+            language: std::env::var("MARSWIND_SELFTEST_LANGUAGE")
+                .ok()
+                .or_else(|| Some("en".to_string())),
+            use_prompt: std::env::var("MARSWIND_SELFTEST_NO_PROMPT").is_err(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
     // Playing the reference audio from here means the clock starts at a known
     // instant, which is what makes the reported lag meaningful.
     let mut playback = start_playback()?;
@@ -361,13 +388,13 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     let words: usize = phrases.iter().map(|p| p.split_whitespace().count()).sum();
 
     println!(
-        "SELFTEST result phrases={} words={} updates={} slowest_inference_ms={} dropped={} downstream_dropped_blocks={}",
+        "SELFTEST result phrases={} words={} updates={} slowest_inference_ms={} dropped={} downstream_dropped_samples={}",
         phrases.len(),
         words,
         updates.load(Ordering::Relaxed),
         slowest.load(Ordering::Relaxed),
         capture.dropped_samples,
-        capture.downstream_dropped_blocks
+        capture.downstream_dropped_samples
     );
 
     if phrases.is_empty() {
@@ -427,18 +454,6 @@ fn quit_while_running(app: &AppHandle, seconds: f32) -> Result<(), String> {
     audio
         .start(app.clone(), &source)
         .map_err(|e| e.to_string())?;
-    asr.start(
-        app.clone(),
-        audio.subscribe(),
-        AsrConfig {
-            model_path,
-            vad_model_path,
-            model_id: model_id.clone(),
-            language: Some("en".to_string()),
-            use_prompt: true,
-        },
-    )
-    .map_err(|e| e.to_string())?;
 
     let translation = app.state::<TranslationEngine>();
     let mt_model_id = std::env::var("MARSWIND_SELFTEST_MT_MODEL")
@@ -466,11 +481,24 @@ fn quit_while_running(app: &AppHandle, seconds: f32) -> Result<(), String> {
             "quit-test".to_string(),
             Meta {
                 source,
-                asr_model: model_id,
+                asr_model: model_id.clone(),
                 ..Meta::default()
             },
         )
         .map_err(|e| e.to_string())?;
+
+    asr.start(
+        app.clone(),
+        audio.subscribe().map_err(|e| e.to_string())?,
+        AsrConfig {
+            model_path,
+            vad_model_path,
+            model_id,
+            language: Some("en".to_string()),
+            use_prompt: true,
+        },
+    )
+    .map_err(|e| e.to_string())?;
 
     let mut playback = start_playback()?;
     std::thread::sleep(Duration::from_secs_f32(seconds));

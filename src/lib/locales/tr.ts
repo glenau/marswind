@@ -7,6 +7,8 @@ const tr: Dictionary = {
     "stage.translation": "Çeviri",
     "stage.notCapturing": "Kayıt yok",
     "stage.notRunning": "Çalışmıyor",
+    "stage.loadingModel": "Model yükleniyor…",
+    "stage.failed": "Başarısız",
     "meter.level": "Giriş seviyesi",
     "action.start": "Dinlemeye başla",
     "action.stop": "Durdur",

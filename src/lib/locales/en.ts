@@ -15,6 +15,8 @@ export const strings = {
   "stage.translation": "Translation",
   "stage.notCapturing": "Not capturing",
   "stage.notRunning": "Not running",
+  "stage.loadingModel": "Loading model…",
+  "stage.failed": "Failed",
   "meter.level": "Input level",
   "action.start": "Start listening",
   "action.stop": "Stop",

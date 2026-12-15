@@ -7,6 +7,8 @@ const ko: Dictionary = {
     "stage.translation": "번역",
     "stage.notCapturing": "캡처 안 함",
     "stage.notRunning": "실행 중 아님",
+    "stage.loadingModel": "모델 불러오는 중…",
+    "stage.failed": "실패",
     "meter.level": "입력 레벨",
     "action.start": "듣기 시작",
     "action.stop": "정지",

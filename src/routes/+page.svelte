@@ -78,6 +78,8 @@
   let view = $state<View>("transcript");
   let busy = $state(false);
   let error = $state("");
+  let recognitionFailureHandled = false;
+  let stateRequest = 0;
   /// The waterline as it is drawn: eased, so a loud syllable raises it rather
   /// than snapping it.
   let level = $state(0);
@@ -93,8 +95,8 @@
   let lineCount = $state(0);
 
   const capturing = $derived(capture?.running ?? false);
-  const recognizing = $derived(asr?.running ?? false);
-  const translating = $derived(translation?.running ?? false);
+  const recognizing = $derived(asr?.phase === "ready");
+  const translating = $derived(translation?.phase === "ready");
   const running = $derived(capturing);
   const vadInstalled = $derived(models.some((model) => model.kind === "vad" && model.installed));
   const targetName = $derived(languages.find((l) => l.code === targetLanguage)?.endonym ?? "");
@@ -110,16 +112,29 @@
       label: t("stage.audio"),
       running: capturing,
       detail: capture?.format
-        ? `${(capture.format.sampleRate / 1000).toFixed(1)} kHz · ${capture.format.channels} ch · ${capture.droppedSamples} dropped`
+        ? `${(capture.format.sampleRate / 1000).toFixed(1)} kHz · ${capture.format.channels} ch · ${capture.droppedSamples} lost at capture · ${capture.downstreamDroppedSamples} lost at 16 kHz`
         : t("stage.notCapturing"),
     },
-    { label: t("stage.recognition"), running: recognizing, detail: asr?.modelId ?? t("stage.notRunning") },
+    {
+      label: t("stage.recognition"),
+      running: recognizing,
+      note: asr?.phase === "loading" ? t("stage.loadingModel") : asr?.phase === "failed" ? t("stage.failed") : "",
+      detail: asr?.phase === "failed" ? asr.error : asr?.modelId ?? t("stage.notRunning"),
+    },
     {
       label: t("stage.translation"),
       running: translating,
-      detail: translation?.modelId ?? t("stage.notRunning"),
+      note: translation?.phase === "loading" ? t("stage.loadingModel") : translation?.phase === "failed" ? t("stage.failed") : "",
+      detail: translation?.phase === "failed" ? translation.error : translation?.modelId ?? t("stage.notRunning"),
     },
   ]);
+
+  $effect(() => {
+    if (!busy && capturing && asr?.phase === "failed" && !recognitionFailureHandled) {
+      recognitionFailureHandled = true;
+      void stopFailedRecognition(asr.error);
+    }
+  });
 
   onMount(async () => {
     // Each step is guarded: a backend call that fails should cost its own
@@ -140,8 +155,11 @@
         if (capture) capture.droppedSamples = event.payload.droppedSamples;
       }),
     );
+    unlisten.push(
+      await listen("pipeline://state", () => void refreshState().catch(() => {})),
+    );
 
-    timers.push(setInterval(() => void refreshState(), 2000));
+    timers.push(setInterval(() => void refreshState().catch(() => {}), 2000));
   });
 
   $effect(() => {
@@ -187,14 +205,40 @@
   }
 
   async function refreshState() {
-    capture = await captureState();
-    asr = await asrState();
-    translation = await translateState();
+    const request = ++stateRequest;
+    const [nextCapture, nextAsr, nextTranslation] = await Promise.all([
+      captureState(), asrState(), translateState(),
+    ]);
+    if (request !== stateRequest) return;
+    capture = nextCapture;
+    asr = nextAsr;
+    translation = nextTranslation;
 
     if (capture.sourceId) source = capture.sourceId;
     if (asr.modelId) asrModel = asr.modelId;
     if (translation.modelId) mtModel = translation.modelId;
     if (translation.targetLanguage) targetLanguage = translation.targetLanguage;
+  }
+
+  async function stopListening() {
+    try {
+      await stopCapture();
+    } finally {
+      await stopSession().catch(() => {});
+    }
+  }
+
+  async function stopFailedRecognition(reason: string) {
+    error = reason;
+    busy = true;
+    try {
+      await stopListening();
+    } catch (e) {
+      error = `${reason} (${String(e)})`;
+    } finally {
+      await refreshState().catch(() => {});
+      busy = false;
+    }
   }
 
   /**
@@ -204,47 +248,50 @@
    */
   async function toggleRun() {
     error = "";
-    if (!running && (!asrModel || !vadInstalled)) {
+    const stopping = running;
+    if (!stopping && (!asrModel || !vadInstalled)) {
       view = "settings";
       error = t(asrModel ? "settings.needVad" : "settings.needAsr");
       return;
     }
     busy = true;
+    let captureStarted = false;
     try {
-      if (running) {
-        await stopCapture();
-        await stopSession().catch(() => {});
+      if (stopping) {
+        await stopListening();
       } else {
         // The transcript is deliberately not cleared here. Stopping and
         // starting again is how anyone checks a change, and losing what was on
         // screen every time made that impossible; there is a Clear button.
-        await startCapture(source);
-        await startRecognition(asrModel, spokenLanguage === "" ? null : spokenLanguage);
-        if (translateEnabled && mtModel) {
-          await startTranslation(mtModel, targetLanguage);
-        }
-        // Recorded from here so a session file exists even if the app is closed
-        // without pressing Stop.
-        await startSession({
+        recognitionFailureHandled = false;
+        const session = {
           startedAt: new Date().toLocaleString(),
           source,
           asrModel,
           spokenLanguage,
           mtModel: translateEnabled ? mtModel : "",
           targetLanguage: translateEnabled ? targetLanguage : "",
-        }).catch(() => {});
+        };
+        await startCapture(session.source);
+        captureStarted = true;
+        await startSession(session).catch(() => {});
+        // Subscribe the recorder and translator before recognition can replay
+        // the first audio buffered during model loading.
+        if (session.mtModel) {
+          await startTranslation(session.mtModel, session.targetLanguage);
+        }
+        await startRecognition(session.asrModel, session.spokenLanguage || null);
         view = "transcript";
       }
     } catch (e) {
       error = String(e);
       // Never leave capture running with nothing behind it.
-      if (!running) {
-        await stopCapture().catch(() => {});
-        await stopSession().catch(() => {});
+      if (captureStarted) {
+        await stopListening().catch(() => {});
       }
     } finally {
+      await refreshState().catch((e) => { if (!error) error = String(e); });
       busy = false;
-      await refreshState();
     }
   }
 </script>

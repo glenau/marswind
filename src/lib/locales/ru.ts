@@ -7,6 +7,8 @@ const ru: Dictionary = {
     "stage.translation": "Перевод",
     "stage.notCapturing": "Не записывается",
     "stage.notRunning": "Не запущено",
+    "stage.loadingModel": "Загрузка модели…",
+    "stage.failed": "Сбой",
     "meter.level": "Уровень звука",
     "action.start": "Начать",
     "action.stop": "Остановить",

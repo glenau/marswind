@@ -224,3 +224,23 @@ The first initialization took 32.1 s on this machine. The encoder adds
 caption windows. The build remains opt-in. The shipped Metal-only Auto
 optimization has a lower per-pass time on this clip, while the Core ML
 route had lower sampled GPU activity. [Setup](MODELS.md#optional-core-ml-encoder-on-apple-silicon)
+
+## Startup audio
+
+Two alternating pairs used the same signed release configuration, replay,
+fixed English, and Hy-MT3. The recognition worker waited an extra eight
+seconds before reading. Model loading itself took 171–200 ms after warming.
+The injected delay makes queue behavior repeatable and also exercises the
+interval where the app can capture audio while the models load.
+
+| Metric | Queue, before | Ring cursor, after |
+| --- | ---: | ---: |
+| Downstream losses, each run | 40,527 and 41,211 samples | 0 and 0 samples |
+| Median time to first ASR text | 8.830 s | 8.825 s |
+| Median time to first translated subtitle | 9.880 s | 9.890 s |
+
+The ring recovered about 2.55 s of opening audio, including the reference
+phrase about a failure at a substation. Throughput and the time when the
+first text became visible were similar. WER varied from 0.0% to 22.1% across
+the two ring-cursor replays, so these runs support audio preservation and
+provide a startup latency check.

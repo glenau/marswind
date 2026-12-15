@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendError};
+use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -22,7 +22,8 @@ use whisper_rs::{
     WhisperVadContextParams, WhisperVadParams,
 };
 
-use crate::audio::TARGET_SAMPLE_RATE;
+use crate::audio::{AudioReader, TARGET_SAMPLE_RATE};
+use crate::WorkerPhase;
 use agreement::{join, LocalAgreement, Word};
 
 const SAMPLE_RATE_F: f64 = TARGET_SAMPLE_RATE as f64;
@@ -39,6 +40,9 @@ const STEP_SECONDS: f64 = 0.5;
 /// A phrase this long without a pause gets committed anyway. Whisper degrades
 /// on very long windows and the user should not wait forever for a full stop.
 const MAX_WINDOW_SECONDS: f64 = 20.0;
+/// A delayed reader feeds the normal recognition loop several seconds at a
+/// time. Each pass keeps enough overlap for agreement across the backlog.
+const MAX_READ_SAMPLES: usize = 4 * TARGET_SAMPLE_RATE as usize;
 /// Trailing silence that ends a phrase.
 const FLUSH_SILENCE_SECONDS: f32 = 0.7;
 /// A window with less speech than this is not worth transcribing. Whisper
@@ -164,6 +168,8 @@ pub struct AsrConfig {
 #[serde(rename_all = "camelCase")]
 pub struct AsrState {
     pub running: bool,
+    #[serde(flatten)]
+    pub phase: WorkerPhase,
     pub model_id: Option<String>,
     pub language: Option<String>,
 }
@@ -191,6 +197,7 @@ struct TranscriptEvent {
 struct Running {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    phase: Arc<Mutex<WorkerPhase>>,
     model_id: String,
     language: Option<String>,
 }
@@ -209,6 +216,7 @@ pub struct Caption {
 
 #[derive(Default)]
 pub struct AsrEngine {
+    lifecycle: Mutex<()>,
     running: Mutex<Option<Running>>,
     subscribers: Arc<Mutex<Vec<Sender<Caption>>>>,
 }
@@ -220,8 +228,13 @@ impl AsrEngine {
 
     pub fn state(&self) -> AsrState {
         let running = self.running.lock();
+        let phase = running
+            .as_ref()
+            .map(|r| r.phase.lock().clone())
+            .unwrap_or_default();
         AsrState {
-            running: running.is_some(),
+            running: phase.is_running(),
+            phase,
             model_id: running.as_ref().map(|r| r.model_id.clone()),
             language: running.as_ref().and_then(|r| r.language.clone()),
         }
@@ -238,26 +251,30 @@ impl AsrEngine {
     pub fn start(
         &self,
         app: AppHandle,
-        audio: Receiver<Arc<[f32]>>,
+        audio: AudioReader,
         config: AsrConfig,
     ) -> Result<(), AsrError> {
+        let _lifecycle = self.lifecycle.lock();
         let mut running = self.running.lock();
         if running.is_some() {
             return Err(AsrError::AlreadyRunning);
         }
 
         let stop = Arc::new(AtomicBool::new(false));
+        let phase = Arc::new(Mutex::new(WorkerPhase::Loading));
         let handle = spawn_worker(
             app,
             audio,
             config.clone(),
             Arc::clone(&self.subscribers),
             Arc::clone(&stop),
+            Arc::clone(&phase),
         )?;
 
         *running = Some(Running {
             stop,
             handle: Some(handle),
+            phase,
             model_id: config.model_id,
             language: config.language,
         });
@@ -266,8 +283,8 @@ impl AsrEngine {
     }
 
     pub fn stop(&self) -> Result<(), AsrError> {
-        let mut guard = self.running.lock();
-        let Some(mut running) = guard.take() else {
+        let _lifecycle = self.lifecycle.lock();
+        let Some(mut running) = self.running.lock().take() else {
             return Err(AsrError::NotRunning);
         };
 
@@ -288,16 +305,22 @@ impl Drop for AsrEngine {
 
 fn spawn_worker(
     app: AppHandle,
-    audio: Receiver<Arc<[f32]>>,
+    audio: AudioReader,
     config: AsrConfig,
     subscribers: Arc<Mutex<Vec<Sender<Caption>>>>,
     stop: Arc<AtomicBool>,
+    phase: Arc<Mutex<WorkerPhase>>,
 ) -> Result<JoinHandle<()>, AsrError> {
     std::thread::Builder::new()
         .name("marswind-asr".into())
         .spawn(move || {
-            if let Err(e) = run(&app, audio, &config, &subscribers, &stop) {
-                log::error!("recognition stopped with an error: {e}");
+            let result = run(&app, audio, &config, &subscribers, &stop, &phase);
+            if !stop.load(Ordering::Relaxed) {
+                let error = result
+                    .err()
+                    .map_or_else(|| "audio capture ended".into(), |error| error.to_string());
+                log::error!("recognition stopped with an error: {error}");
+                WorkerPhase::Failed { error }.publish(&app, &phase);
             }
         })
         .map_err(|e| AsrError::Other(format!("could not start the recognition thread: {e}")))
@@ -305,10 +328,11 @@ fn spawn_worker(
 
 fn run(
     app: &AppHandle,
-    audio: Receiver<Arc<[f32]>>,
+    mut audio: AudioReader,
     config: &AsrConfig,
     subscribers: &Arc<Mutex<Vec<Sender<Caption>>>>,
     stop: &AtomicBool,
+    phase: &Mutex<WorkerPhase>,
 ) -> Result<(), AsrError> {
     let loading = Instant::now();
     let selftest = std::env::var_os("MARSWIND_SELFTEST").is_some();
@@ -338,6 +362,11 @@ fn run(
     let mut vad =
         WhisperVadContext::new(&config.vad_model_path.to_string_lossy(), vad_context_params)?;
 
+    crate::selftest::delay_recognition(loading.elapsed(), stop);
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    WorkerPhase::Ready.publish(app, phase);
     log::info!(
         "recognition started with model {} in {:?} (flash attention: {flash_attention})",
         config.model_id,
@@ -365,18 +394,31 @@ fn run(
     let mut recent: Vec<Word> = Vec::new();
 
     while !stop.load(Ordering::Relaxed) {
-        match audio.recv_timeout(Duration::from_millis(100)) {
-            Ok(block) => {
-                window.extend_from_slice(&block);
-                fresh_samples += block.len();
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        let previous = window.len();
+        let limit = MAX_READ_SAMPLES.min(max_samples.saturating_sub(previous).max(step_samples));
+        let Some((received, skipped)) = audio.read(limit, Duration::from_millis(100), &mut window)
+        else {
+            break;
+        };
+        if skipped > 0 {
+            // Start the window after the gap. A hypothesis spanning missing
+            // audio can commit words the speaker never said.
+            close_rows(
+                app,
+                subscribers,
+                &mut row,
+                &mut history,
+                0,
+                seconds(previous),
+                true,
+            );
+            window.drain(..previous);
+            agreement.reset();
+            recent.clear();
+            captioned_until = 0.0;
+            fresh_samples = 0;
         }
-        while let Ok(block) = audio.try_recv() {
-            window.extend_from_slice(&block);
-            fresh_samples += block.len();
-        }
+        fresh_samples += received;
 
         let overlong = window.len() >= max_samples;
         if window.len() < min_samples || fresh_samples < step_samples {
@@ -851,7 +893,7 @@ fn broadcast(subscribers: &Arc<Mutex<Vec<Sender<Caption>>>>, caption: Caption) -
 }
 
 /// Reports a skipped segment to the interface.
-fn skip_reporter(app: &AppHandle) -> impl FnMut(u64, u32) + '_ {
+pub(crate) fn skip_reporter(app: &AppHandle) -> impl FnMut(u64, u32) + '_ {
     |line, seq| {
         let _ = app.emit(SKIPPED_EVENT, SkippedEvent { line, seq });
     }

@@ -7,6 +7,8 @@ const zh: Dictionary = {
     "stage.translation": "翻译",
     "stage.notCapturing": "未采集",
     "stage.notRunning": "未运行",
+    "stage.loadingModel": "正在加载模型…",
+    "stage.failed": "失败",
     "meter.level": "输入电平",
     "action.start": "开始收听",
     "action.stop": "停止",

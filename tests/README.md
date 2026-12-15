@@ -127,6 +127,25 @@ A cold model load or a downstream queue overflow can also affect the scores.
 See the [performance audit](../docs/PERFORMANCE.md) for profiling and
 comparison commands.
 
+### Audio captured while Whisper loads
+
+Run the same signed builds, models, audio source and spoken language with an
+extra eight-second delay before Whisper reads its first samples. The harness
+starts the fixture immediately after starting the workers.
+
+```bash
+MARSWIND_BIN=/path/to/Marswind.app/Contents/MacOS/marswind \
+  MARSWIND_SELFTEST_ASR_DELAY_MS=8000 MARSWIND_SELFTEST_LANGUAGE=en \
+  RUST_LOG=info,marswind_lib::asr=debug \
+  tests/run-pipeline.sh --label startup --runs 3 --out /tmp/marswind-startup news-bulletin
+```
+
+Check the first recognized phrase against the start of the reference. The log
+reports real model load time separately and counts dropped samples at capture
+and at 16 kHz before recognition. Archived logs have downstream block counts
+in place of sample counts. Run without the override to measure normal startup.
+Each run starts a fresh process. Filesystem caches can remain warm across runs.
+
 ## The fixtures
 
 | Clip | What it is for |

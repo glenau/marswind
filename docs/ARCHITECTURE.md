@@ -98,11 +98,12 @@ one wrong.
 | `mt` | talking to the translator process | Runs while ASR is already working on the next window |
 | UI (main) | Tauri, the window, events | Never blocked by inference |
 
-Threads talk over bounded channels. **On overflow, work is dropped and counted**
-rather than queued: for live subtitles, losing a phrase beats drifting a minute
-behind the audio. Dropped audio samples surface in the status bar; a dropped
-translation segment is reported as `translate://skipped` so the interface can
-tell "still coming" from "never arriving".
+The capture callback sends device samples through a bounded queue. Recognition
+reads the resampled PCM from a ring buffer, and translation receives committed
+segments through its own bounded queue. The status bar reports capture losses
+and samples overwritten before recognition could read them. A dropped
+translation segment emits `translate://skipped` so the interface can settle its
+translation cell.
 
 That last part was a bug before it was a feature. The translator dropped
 segments silently, so a row whose translation had been discarded showed
@@ -159,9 +160,16 @@ resampler is used rather than a polynomial one: downsampling without an
 anti-aliasing filter folds high frequencies back into the speech band, and that
 noise costs recognition accuracy.
 
-The ring buffer holds the most recent 30 seconds at the pipeline rate.
-Overwriting the oldest samples is deliberate - stale audio is worthless to a
-live captioner.
+Each capture starts with an empty ring that holds up to 30 seconds of 16 kHz
+mono audio. The pump starts filling it while the recognition and translation
+models load. Recognition reads from its own absolute sample position and can
+work through the retained speech in order before returning to live audio. If
+the writer overtakes the reader, recognition counts the overwritten samples
+and starts a new window at the first available sample.
+
+The UI shows models as loading until Whisper and Silero initialize or the
+translation worker sends its ready message. The recorder and translation
+subscriber are in place before recognition can publish text from the buffer.
 
 ## Speech recognition
 

@@ -20,8 +20,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -45,11 +44,6 @@ const QUEUE_CAPACITY: usize = 192_000;
 /// Level events are emitted at this rate. Faster looks no smoother and just
 /// wakes the UI thread for nothing.
 const LEVEL_EVENT_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Blocks queued while recognition is loading or running an inference pass.
-/// A 1,024-frame resampler chunk is about 21 ms at 48 kHz, so 256 blocks
-/// cover about 5.5 s at 48 kHz and 2.7 s at 96 kHz.
-const SUBSCRIBER_CAPACITY: usize = 256;
 
 const LEVEL_EVENT: &str = "audio://level";
 const RECORDING_EVENT: &str = "audio://recording-finished";
@@ -142,8 +136,8 @@ pub struct CaptureState {
     /// Samples lost because the pump thread could not keep up. Anything other
     /// than zero here is a bug worth chasing.
     pub dropped_samples: u64,
-    /// Blocks a full downstream queue could not accept.
-    pub downstream_dropped_blocks: u64,
+    /// Samples at 16 kHz the capture buffer overwrote before recognition read them.
+    pub downstream_dropped_samples: u64,
     pub recording: bool,
 }
 
@@ -266,20 +260,82 @@ struct Running {
     source_id: String,
     source_name: String,
     format: CaptureFormat,
+    feed: Arc<AudioFeed>,
 }
 
-/// Downstream stages - recognition today, anything else later. Blocks are
-/// `Arc<[f32]>` so one is handed to every stage without being copied per stage.
-type Subscribers = Arc<Mutex<Vec<Sender<Arc<[f32]>>>>>;
+struct BufferedAudio {
+    ring: AudioRing,
+    closed: bool,
+}
+
+/// A separate feed per capture keeps a reader from seeing audio from a later run.
+struct AudioFeed {
+    buffer: Mutex<BufferedAudio>,
+    changed: Condvar,
+}
+
+impl AudioFeed {
+    fn new(capacity: usize) -> Self {
+        Self {
+            buffer: Mutex::new(BufferedAudio {
+                ring: AudioRing::new(capacity),
+                closed: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn push(&self, samples: &[f32]) {
+        self.buffer.lock().ring.push_slice(samples);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        self.buffer.lock().closed = true;
+        self.changed.notify_all();
+    }
+}
+
+pub struct AudioReader {
+    feed: Arc<AudioFeed>,
+    cursor: u64,
+    dropped: Arc<AtomicU64>,
+}
+
+impl AudioReader {
+    /// Appends samples from this capture. An empty read means the wait timed
+    /// out; `None` means the pump stopped. Retained audio is read oldest first.
+    pub fn read(
+        &mut self,
+        limit: usize,
+        timeout: Duration,
+        out: &mut Vec<f32>,
+    ) -> Option<(usize, u64)> {
+        let feed = &self.feed;
+        let mut buffer = feed.buffer.lock();
+        let started = Instant::now();
+        loop {
+            if buffer.closed {
+                return None;
+            }
+            let (read, skipped) = buffer.ring.read_from(&mut self.cursor, limit, out);
+            if skipped > 0 {
+                self.dropped.fetch_add(skipped, Ordering::Relaxed);
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if read > 0 || skipped > 0 || remaining.is_zero() {
+                return Some((read, skipped));
+            }
+            feed.changed.wait_for(&mut buffer, remaining);
+        }
+    }
+}
 
 pub struct AudioEngine {
     running: Mutex<Option<Running>>,
-    ring: Arc<Mutex<AudioRing>>,
     recorder: Arc<Mutex<Option<Recorder>>>,
     dropped: Arc<AtomicU64>,
     downstream_dropped: Arc<AtomicU64>,
-    /// Every resampled block goes to each of these.
-    subscribers: Subscribers,
 }
 
 impl Default for AudioEngine {
@@ -292,13 +348,9 @@ impl AudioEngine {
     pub fn new() -> Self {
         Self {
             running: Mutex::new(None),
-            ring: Arc::new(Mutex::new(AudioRing::new(
-                RING_SECONDS * TARGET_SAMPLE_RATE as usize,
-            ))),
             recorder: Arc::new(Mutex::new(None)),
             dropped: Arc::new(AtomicU64::new(0)),
             downstream_dropped: Arc::new(AtomicU64::new(0)),
-            subscribers: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -306,12 +358,16 @@ impl AudioEngine {
         platform::list_sources()
     }
 
-    /// Receives every block of 16 kHz mono audio from now on. Dropping the
-    /// receiver unsubscribes.
-    pub fn subscribe(&self) -> Receiver<Arc<[f32]>> {
-        let (sender, receiver) = bounded(SUBSCRIBER_CAPACITY);
-        self.subscribers.lock().push(sender);
-        receiver
+    /// Reads the current capture from its beginning, including audio collected
+    /// while the model was loading, within the ring's retention limit.
+    pub fn subscribe(&self) -> Result<AudioReader, AudioError> {
+        let running = self.running.lock();
+        let running = running.as_ref().ok_or(AudioError::NotRunning)?;
+        Ok(AudioReader {
+            feed: Arc::clone(&running.feed),
+            cursor: 0,
+            dropped: Arc::clone(&self.downstream_dropped),
+        })
     }
 
     pub fn start(&self, app: AppHandle, source_id: &str) -> Result<CaptureFormat, AudioError> {
@@ -325,7 +381,7 @@ impl AudioEngine {
 
         self.dropped.store(0, Ordering::Relaxed);
         self.downstream_dropped.store(0, Ordering::Relaxed);
-        self.ring.lock().clear();
+        let feed = Arc::new(AudioFeed::new(RING_SECONDS * TARGET_SAMPLE_RATE as usize));
 
         let (producer, consumer) = RingBuffer::<f32>::new(QUEUE_CAPACITY);
         let sink = SampleSink::new(producer, Arc::clone(&self.dropped));
@@ -336,11 +392,9 @@ impl AudioEngine {
         let pump = spawn_pump(
             consumer,
             format,
-            Arc::clone(&self.ring),
+            Arc::clone(&feed),
             Arc::clone(&self.recorder),
             Arc::clone(&self.dropped),
-            Arc::clone(&self.downstream_dropped),
-            Arc::clone(&self.subscribers),
             Arc::clone(&stop),
             app,
         )?;
@@ -358,6 +412,7 @@ impl AudioEngine {
             source_id: source_id.to_string(),
             source_name,
             format,
+            feed,
         });
 
         Ok(format)
@@ -370,6 +425,7 @@ impl AudioEngine {
         };
 
         running.stop.store(true, Ordering::Relaxed);
+        running.feed.close();
         if let Some(pump) = running.pump.take() {
             let _ = pump.join();
         }
@@ -378,7 +434,7 @@ impl AudioEngine {
         *self.recorder.lock() = None;
         let downstream_dropped = self.downstream_dropped.load(Ordering::Relaxed);
         if downstream_dropped > 0 {
-            log::warn!("downstream audio queues dropped {downstream_dropped} blocks");
+            log::warn!("recognition missed {downstream_dropped} buffered samples at 16 kHz");
         }
         log::info!("capture stopped");
         Ok(())
@@ -392,7 +448,7 @@ impl AudioEngine {
             source_name: running.as_ref().map(|r| r.source_name.clone()),
             format: running.as_ref().map(|r| r.format),
             dropped_samples: self.dropped.load(Ordering::Relaxed),
-            downstream_dropped_blocks: self.downstream_dropped.load(Ordering::Relaxed),
+            downstream_dropped_samples: self.downstream_dropped.load(Ordering::Relaxed),
             recording: self.recorder.lock().is_some(),
         }
     }
@@ -430,11 +486,9 @@ impl Drop for AudioEngine {
 fn spawn_pump(
     mut consumer: Consumer<f32>,
     format: CaptureFormat,
-    ring: Arc<Mutex<AudioRing>>,
+    feed: Arc<AudioFeed>,
     recorder: Arc<Mutex<Option<Recorder>>>,
     dropped: Arc<AtomicU64>,
-    downstream_dropped: Arc<AtomicU64>,
-    subscribers: Subscribers,
     stop: Arc<AtomicBool>,
     app: AppHandle,
 ) -> Result<JoinHandle<()>, AudioError> {
@@ -484,12 +538,8 @@ fn spawn_pump(
                     rms: level.rms,
                 };
 
-                ring.lock().push_slice(&resampled);
+                feed.push(&resampled);
                 feed_recorder(&recorder, &resampled, &app);
-                let lost = broadcast(&subscribers, &resampled);
-                if lost > 0 {
-                    downstream_dropped.fetch_add(lost, Ordering::Relaxed);
-                }
 
                 if last_event.elapsed() >= LEVEL_EVENT_INTERVAL {
                     let _ = app.emit(
@@ -504,30 +554,9 @@ fn spawn_pump(
                     last_event = Instant::now();
                 }
             }
+            feed.close();
         })
         .map_err(|e| AudioError::Other(format!("could not start audio pump thread: {e}")))
-}
-
-/// Hands a block to every downstream stage. A stage that has fallen too far
-/// behind loses the block rather than stalling the pipeline, and one that has
-/// gone away is forgotten.
-fn broadcast(subscribers: &Subscribers, samples: &[f32]) -> u64 {
-    let mut subscribers = subscribers.lock();
-    if subscribers.is_empty() {
-        return 0;
-    }
-
-    let block: Arc<[f32]> = Arc::from(samples);
-    let mut lost = 0;
-    subscribers.retain(|sender| match sender.try_send(Arc::clone(&block)) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) => {
-            lost += 1;
-            true
-        }
-        Err(TrySendError::Disconnected(_)) => false,
-    });
-    lost
 }
 
 fn feed_recorder(recorder: &Arc<Mutex<Option<Recorder>>>, samples: &[f32], app: &AppHandle) {
@@ -643,19 +672,54 @@ mod tests {
     }
 
     #[test]
-    fn counts_full_downstream_queues_and_removes_disconnected_subscribers() {
-        let (slow, slow_rx) = bounded(1);
-        let (fast, fast_rx) = bounded(1);
-        let (closed, closed_rx) = bounded(1);
-        drop(closed_rx);
-        let subscribers = Arc::new(Mutex::new(vec![slow, fast, closed]));
+    fn reader_preserves_early_speech_and_continues_with_live_samples() {
+        let feed = Arc::new(AudioFeed::new(RING_SECONDS * TARGET_SAMPLE_RATE as usize));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut reader = AudioReader {
+            feed: Arc::clone(&feed),
+            cursor: 0,
+            dropped: Arc::clone(&dropped),
+        };
+        let speech: Vec<f32> = (0..8 * TARGET_SAMPLE_RATE)
+            .map(|sample| sample as f32)
+            .collect();
+        feed.push(&speech);
 
-        assert_eq!(broadcast(&subscribers, &[0.1]), 0);
-        assert_eq!(&*fast_rx.try_recv().unwrap(), &[0.1]);
-        assert_eq!(broadcast(&subscribers, &[0.2]), 1);
-        assert_eq!(&*fast_rx.try_recv().unwrap(), &[0.2]);
-        assert_eq!(&*slow_rx.try_recv().unwrap(), &[0.1]);
-        assert_eq!(subscribers.lock().len(), 2);
+        let mut out = Vec::new();
+        let limit = 4 * TARGET_SAMPLE_RATE as usize;
+        assert_eq!(
+            reader.read(limit, Duration::ZERO, &mut out),
+            Some((limit, 0))
+        );
+        feed.push(&[128_000.0]);
+        assert_eq!(
+            reader.read(limit, Duration::ZERO, &mut out),
+            Some((limit, 0))
+        );
+        assert_eq!(reader.read(limit, Duration::ZERO, &mut out), Some((1, 0)));
+        assert_eq!(&out[..speech.len()], speech);
+        assert_eq!(out.last(), Some(&128_000.0));
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn reader_counts_overwritten_samples_and_stops_with_its_capture() {
+        let feed = Arc::new(AudioFeed::new(2));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut reader = AudioReader {
+            feed: Arc::clone(&feed),
+            cursor: 0,
+            dropped: Arc::clone(&dropped),
+        };
+
+        let mut out = Vec::new();
+        feed.push(&[0.0, 1.0, 2.0]);
+        assert_eq!(reader.read(4, Duration::ZERO, &mut out), Some((2, 1)));
+        assert_eq!(reader.read(4, Duration::ZERO, &mut out), Some((0, 0)));
+        assert_eq!(out, vec![1.0, 2.0]);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        feed.close();
+        assert_eq!(reader.read(4, Duration::ZERO, &mut out), None);
     }
 
     #[test]

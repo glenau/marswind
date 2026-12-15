@@ -7,6 +7,8 @@ const de: Dictionary = {
     "stage.translation": "Übersetzung",
     "stage.notCapturing": "Keine Aufnahme",
     "stage.notRunning": "Läuft nicht",
+    "stage.loadingModel": "Modell wird geladen…",
+    "stage.failed": "Fehlgeschlagen",
     "meter.level": "Eingangspegel",
     "action.start": "Zuhören starten",
     "action.stop": "Stoppen",
