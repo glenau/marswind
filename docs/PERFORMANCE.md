@@ -66,6 +66,106 @@ resampled to 16 kHz mono. It measured 440 Hz, steady amplitude 0.3499
 against 0.35, and 0.000% harmonic energy at the test's display precision.
 The capture callback reported zero lost samples.
 
+### Frozen English-to-Russian replay
+
+The translation worker processed 32 identical segments captured from the
+four bundled clips in the 0.2.0 pipeline. Each model ran on Metal with its
+normal chat template. The measurements exclude model load and warmup. This
+was one replay per model.
+
+| Model | First visible, p50 | Completion, p50 | Metal model buffer | chrF | Exact critical facts |
+|---|---:|---:|---:|---:|---:|
+| Qwen3 4B Instruct Q4_K_M | 130 ms | 294 ms | 2,376 MiB | 60.05 | 21/33 |
+| Hy-MT3 1.8B Q4_K_M | 61 ms | 183 ms | 1,281 MiB | 65.22 | 20/33 |
+| Hy-MT3 1.8B Q8_0 | 67 ms | 214 ms | 1,815 MiB | 64.31 | 19/33 |
+
+Hy-MT3 Q4 had the shortest processing time. On the clean English reference
+segments it preserved all 33 critical facts. With identical ASR words grouped
+into longer passages, it preserved 25 of the 33 facts. That replay waited for
+more source text and does not measure live subtitle latency. It shows how
+segmentation influences translation quality independently of word error rate.
+
+Reusing decoded answer tokens in the worker's KV cache produced the same
+answers and streamed fragments in a paired 19-request replay. Median
+completion went from 202 ms to 198 ms in that short run.
+
+### Live English-to-Russian comparison
+
+The installed 0.2.0 release and the optimized build each ran the four
+bundled samples three times on Apple Silicon (M4 Pro). Both captured system
+audio and used automatic source-language detection. The recognition weights
+were Whisper Large v3 Turbo Q5_0 throughout. The release used Qwen3 4B
+Instruct Q4_K_M. The optimized build used the bounded Whisper encoder
+context for English, Silero prefix reuse and Hy-MT3 1.8B Q4_K_M.
+
+| Clip | WER, release → optimized | chrF, release → optimized | Human fidelity, release → optimized | First Russian text, release → optimized |
+|---|---:|---:|---:|---:|
+| News bulletin | 19.5 → 7.8% | 60.9 → 75.3 | 86.5 → 86.5% | 5.94 → 4.77 s |
+| Names and numbers | 17.5 → 19.3% | 59.8 → 77.2 | 78.8 → 92.3% | 6.08 → 5.35 s |
+| Fast speech | 14.3 → 5.7% | 54.6 → 65.1 | 76.7 → 93.3% | 5.92 → 3.71 s |
+| Two speakers | 19.3 → 22.8% | 59.8 → 71.7 | 63.3 → 70.0% | 7.77 → 4.85 s |
+
+Each cell is a per-clip median. Human fidelity scores the English meaning
+preserved in the final Russian text. Equal weighting across the four clips
+raised that score from 76.35% to 85.55%. Exactly preserved critical facts went
+from 66 of 99 to 76 of 99. The optimized news translations still read less
+naturally, and literal WER rose on the names and dialogue clips. Both groups
+reported zero lost audio samples and zero translation queue overflows.
+
+The compact test context produced about 198 ms per Whisper pass, while
+its names clip lost several critical facts. The 500 ms recognition cadence
+and existing subtitle segmentation gave the best quality balance among the
+tested settings for compressed Turbo. Longer translation fragments did well
+with fixed input text. The live test with longer fragments, a 650 ms cadence
+and more overlap lost names, dates, and a monetary amount.
+
+In a separate three-run names-and-numbers comparison, full-precision Turbo preserved
+28 of 36 critical facts. Compressed Turbo preserved 30 in the same comparison.
+Full-precision Turbo used 1,625 MB of weights compared with 574 MB for compressed
+Turbo. It had a shorter median recognition pass in this comparison. The first
+Russian subtitle arrived at 5.34 s, compared with 4.85 s for compressed Turbo.
+These results favor keeping the compressed weights as the default.
+
+An additional profiled release run per clip measured Whisper pass medians of
+598–619 ms, compared with 288–292 ms with the optimized build. Mean summed
+Whisper pass time across the clips fell from 20.2 s to 11.5 s. Whole-device GPU
+activity during playback averaged 98.5% and 94.5% respectively. Median peak
+translation-worker RSS across the four clips fell from 2.71 to 1.47 GiB.
+Median summed active VAD time moved from 192 to 188 ms per clip, and
+resampling from 37 to 42 ms. The optimized capture reproduced the 440 Hz
+reference at amplitude 0.3499 with zero dropped samples. In a separate
+resampler test, six rate and block-size combinations produced bit-identical
+output. At 48 kHz, removing the intermediate copy saved about 4% of
+resampling time in isolation.
+
+On the names and fast clips, CPU-only translation took 260 and 220 ms per
+fragment in separate control runs, compared with medians of 174 and 179 ms
+on Metal. The worker consumed about 11–12% CPU with CPU-only translation
+and about 1% on Metal. The measured whole-device GPU activity did not fall
+in either control, so the app still uses automatic Metal offload.
+
+### Silero prefix reuse and the language check
+
+The CPU VAD can reuse the recurrent state at the last complete chunk of an
+identical audio prefix. It computes the partial chunk again and starts from
+empty state when the window moves or the prefix changes. In a separate
+four-clip CPU probe, all 399 comparisons produced bit-identical probabilities
+and segment boundaries. The mixed growth and trim replay used 929 ms of wall
+time with prefix reuse, compared with 1,748 ms from empty state each time.
+In live playback controls the total VAD call time went from 350 to 236 ms
+on news and 219 to 197 ms on fast speech. Each control ran once without
+the cache and was compared with the median cached run for that clip.
+
+A shortened encoder context raised the Japanese audiobook sample's CER to
+46.4% in one replay. Marswind uses the shorter context for English and
+discards the first shortened hypothesis when Auto detects another language.
+The full-context control scored 25.0% CER and the guarded run scored 22.6%.
+The first recognition text arrived at 2.68 s with the retry and at 2.38 s
+in the full-context control. These are individual runs of the
+`japanese-audiobook-long` quality fixture.
+
+### Original streaming comparisons
+
 The following pairs used the same signed dev app, Whisper large-v3-turbo
 Q5_0, Qwen3 4B Q4_K_M and the original 500 ms step and 64-block audio queue.
 Each condition was run once per clip. The GPU column is the mean sampled

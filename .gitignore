@@ -12,6 +12,7 @@ vite.config.ts.timestamp-*
 # models and test artifacts
 /models/
 /testdata/
+__pycache__/
 
 # sidecar binaries, produced by scripts/build-sidecar.sh
 /src-tauri/binaries/

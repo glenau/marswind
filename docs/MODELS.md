@@ -59,7 +59,7 @@ and Hy-MT3 together download about 1.9 GB.
 | `small` | 488 MB | The practical quality floor |
 | `large-v3-turbo-q5_0` | 574 MB | Best quality per gigabyte; the default above 16 GB |
 | `medium` | 1.5 GB | Strong, and heavier than Turbo for similar results |
-| `large-v3-turbo` | 1.6 GB | Highest accuracy, wants 8 GB free |
+| `large-v3-turbo` | 1.6 GB | Full-precision Turbo weights, wants 8 GB free |
 
 All six understand the 99 languages whisper was trained on, and work out which
 one is being spoken unless you tell them.
