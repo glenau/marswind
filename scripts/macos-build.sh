@@ -46,6 +46,14 @@ build_macos_app() {
 	local app=$1
 	shift
 
+	if [[ ${MARSWIND_COREML:-0} == 1 ]]; then
+		if [[ $(uname -m) != arm64 ]]; then
+			echo "The Core ML build option requires Apple Silicon." >&2
+			return 1
+		fi
+		set -- --features coreml "$@"
+	fi
+
 	echo "==> Building the translation worker"
 	bash scripts/build-sidecar.sh
 

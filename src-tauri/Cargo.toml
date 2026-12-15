@@ -24,6 +24,9 @@ codegen-units = 1
 [profile.release.package.whisper-rs-sys]
 codegen-units = 1
 
+[features]
+coreml = ["whisper-rs/coreml"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

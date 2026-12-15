@@ -213,6 +213,8 @@ npm run dev:macos
 
 For checkout layout and build cache cleanup, see
 [CONTRIBUTING.md](CONTRIBUTING.md#build-files-and-disk-space).
+Apple Silicon users can build with the optional
+[Core ML encoder for Whisper Turbo](docs/MODELS.md#optional-core-ml-encoder-on-apple-silicon).
 
 | Command | What it does |
 |---|---|

@@ -60,6 +60,29 @@ makes it less accurate.
 All six understand the 99 languages whisper was trained on, and work out which
 one is being spoken unless you tell them.
 
+#### Optional Core ML encoder on Apple Silicon
+
+Build the app with Core ML support using `MARSWIND_COREML=1`.
+
+```bash
+MARSWIND_COREML=1 bash scripts/install-macos.sh
+```
+
+Install one of the Large v3 Turbo models in Settings. Extract the upstream
+archive and place the whole `ggml-large-v3-turbo-encoder.mlmodelc` folder next
+to the Whisper `.bin` in
+`~/Library/Application Support/com.marswind.app/models/`. The archive is
+1.17 GB and the extracted encoder adds about 1.28 GB. Verify the archive's
+SHA-256 before extracting. [Whisper Turbo Core ML encoder](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-encoder.mlmodelc.zip)
+
+```text
+84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a
+```
+
+The Core ML build uses the regular Whisper backend when a model's companion
+encoder is absent. The first launch with the encoder can take longer while
+Core ML prepares it for the machine. [Benchmarks](PERFORMANCE.md#core-ml)
+
 ### Translation
 
 | Model | Size | Where it fits |

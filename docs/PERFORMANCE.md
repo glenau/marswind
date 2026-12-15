@@ -204,3 +204,23 @@ schedule. The shorter Auto passes increased pass frequency, and the Metal
 pipeline still averaged roughly 96–98% GPU activity on fast speech. The
 translation run's first subtitle moved from 6.01 to 7.07 s, even though its
 first ASR text arrived earlier.
+
+## Core ML
+
+An opt-in signed build used the published Turbo Core ML encoder, the same
+quantized Whisper weights, and the same fast-conversational clip as the
+unpatched Metal baseline. Each row represents one warm replay per mode.
+Core ML allows the operating system to select the compute units. The GPU
+numbers are whole-device samples.
+
+| Mode | Whisper p50, Metal → Core ML | Mean GPU activity, Metal → Core ML |
+| --- | ---: | ---: |
+| Fixed English | 587 → 475 ms | 98.6 → 67.7% |
+| Auto | 1,162 → 939 ms | 96.1 → 70.1% |
+| Auto with Qwen3 4B | 1,318 → 928 ms | 96.2 → 76.4% |
+
+The first initialization took 32.1 s on this machine. The encoder adds
+1.28 GB when extracted, and warm translation quality varied with the live
+caption windows. The build remains opt-in. The shipped Metal-only Auto
+optimization has a lower per-pass time on this clip, while the Core ML
+route had lower sampled GPU activity. [Setup](MODELS.md#optional-core-ml-encoder-on-apple-silicon)
