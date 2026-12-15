@@ -189,7 +189,7 @@
     </section>
   {:else if section === "models"}
     <section>
-      <ModelsCard {t} onchange={onModelsChanged} />
+      <ModelsCard {t} {targetLanguage} onchange={onModelsChanged} />
     </section>
   {:else if section === "interface"}
     <section>

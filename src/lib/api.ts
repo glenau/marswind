@@ -181,7 +181,8 @@ export const stopCapture = () => invoke<void>("stop_capture");
 // `commands.rs`.
 export const captureState = () => invoke<CaptureState>("capture_state");
 
-export const listModels = () => invoke<ModelStatus[]>("list_models");
+export const listModels = (targetLanguage: string) =>
+  invoke<ModelStatus[]>("list_models", { targetLanguage });
 export const modelsDiskUsage = () => invoke<number>("models_disk_usage");
 export const downloadModel = (modelId: string) => invoke<void>("download_model", { modelId });
 export const cancelDownload = (modelId: string) => invoke<void>("cancel_download", { modelId });

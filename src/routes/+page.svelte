@@ -192,7 +192,7 @@
   }
 
   async function refreshModels() {
-    models = await listModels();
+    models = await listModels(targetLanguage);
 
     const installed = (kind: string) => models.filter((m) => m.kind === kind && m.installed);
     const pick = (kind: string, current: string) =>

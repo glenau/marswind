@@ -28,7 +28,11 @@
   } from "./api";
   import type { Translate } from "./i18n";
 
-  let { t, onchange }: { t: Translate; onchange?: () => void } = $props();
+  let { t, targetLanguage, onchange }: {
+    t: Translate;
+    targetLanguage: string;
+    onchange?: () => void;
+  } = $props();
 
   let models = $state<ModelStatus[]>([]);
   let diskUsage = $state(0);
@@ -50,7 +54,7 @@
   );
 
   export async function refresh() {
-    models = await listModels();
+    models = await listModels(targetLanguage);
     diskUsage = await modelsDiskUsage();
   }
 

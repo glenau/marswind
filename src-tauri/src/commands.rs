@@ -57,8 +57,11 @@ pub fn capture_state(engine: State<'_, AudioEngine>) -> CaptureState {
 // and called by nothing.
 
 #[tauri::command]
-pub fn list_models(store: State<'_, Arc<ModelStore>>) -> Vec<ModelStatus> {
-    store.list()
+pub fn list_models(
+    store: State<'_, Arc<ModelStore>>,
+    target_language: Option<String>,
+) -> Vec<ModelStatus> {
+    store.list(target_language.as_deref())
 }
 
 #[tauri::command]

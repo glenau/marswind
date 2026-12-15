@@ -161,7 +161,9 @@ folder, run `bash scripts/install-macos.sh "$HOME/Applications"`.
    install a translation model. On a Mac with 16 GB or
    more, the recommended pair is `Large v3 Turbo (compressed)` and
    `Qwen3 4B Instruct` (about 3.1 GB). The recommended pair for 8 GB is
-   `Small` and `Qwen3 1.7B` (about 1.8 GB). Downloads are verified by checksum.
+   `Small` and `Qwen3 1.7B` (about 1.8 GB). On Apple Silicon with 16 GB or
+   more, Marswind recommends `Hy-MT3 1.8B` for Russian subtitles. It uses
+   about 1.9 GB with Whisper Turbo and Silero. Downloads are verified by checksum.
    [Model sizes and licenses](docs/MODELS.md)
 3. Press **Start listening** and allow system audio recording when macOS asks.
    You can change this permission in **System Settings → Privacy & Security →
@@ -297,12 +299,10 @@ Everything in the dependency graph, with the license each package is published
 under, is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) - generated from
 the lockfiles, and shipped inside the app alongside the license itself.
 
-**Models are not covered by any of that.** They are downloaded from
-[Hugging Face](https://huggingface.co) on your request and keep their
-publishers' terms - and the catalog only offers models under one people can take
-at face value: the whisper and Silero models are MIT, Qwen3 is Apache-2.0. Each
-row in Settings names its license before the download starts.
-[docs/MODELS.md](docs/MODELS.md) has the detail.
+Models download from Hugging Face when you choose to install them and retain
+their publishers' terms. Whisper and Silero use MIT. Qwen3 and Hy-MT3 use
+Apache-2.0. Settings shows each license before the download starts.
+[Model licenses](docs/MODELS.md)
 
 ## License
 
