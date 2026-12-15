@@ -289,3 +289,20 @@ final caption contained seven Unicode replacement characters. Assembling
 the bytes before decoding removed all seven. CER changed from 25.8% to
 19.4%, with first ASR text at 2.35 and 2.37 s respectively. The regression
 test also checks a Cyrillic character split across token boundaries.
+
+## Real speech under interference
+
+One live replay per build used the published speech and the generated
+backgrounds in the optional corpus. Both final runs reported zero audio
+losses. The before build is the signed `a29e220` snapshot.
+
+| Clip | Error metric, before → after | First ASR text, before → after |
+| --- | ---: | ---: |
+| Welsh/English with overlapping Welsh speech | WER 324.4 → 97.6% | 2.95 → 2.39 s |
+| Japanese with a music bed | CER 29.8 → 31.0% | 2.95 → 2.39 s |
+
+The older overlap replay emitted long repeated phrases, which inflated
+WER above 100%. The remaining 97.6% WER makes this fixture a stress case for
+overlapping speakers. The Japanese error score changed by one character.
+Use these one-run comparisons to locate issues and repeat them before
+making a general quality claim.
