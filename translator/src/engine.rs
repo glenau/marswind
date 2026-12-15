@@ -68,7 +68,8 @@ type Context<'model> = LlamaContext<'model>;
 pub struct LlmTranslator {
     loaded: LoadedModel,
     prompt_format: PromptFormat,
-    /// The prompt tokens the model's KV cache currently holds.
+    /// The tokens the model's KV cache currently holds, including tokens
+    /// decoded during generation.
     ///
     /// Every request repeats the instruction and the conversation so far and
     /// only adds a turn at the end, so re-reading the whole prompt each time is
@@ -145,21 +146,26 @@ impl LlmTranslator {
                 .str_to_token(&prompt, AddBos::Never)
                 .map_err(|e| e.to_string())?;
 
-            if tokens.len() >= CONTEXT_TOKENS as usize {
+            let prompt_len = tokens.len();
+            if prompt_len == 0 || prompt_len >= CONTEXT_TOKENS as usize {
                 return Err("prompt does not fit in the context window".to_string());
             }
 
             // At least one token has to go through the model: the logits that
             // start the answer come from decoding it, so a prompt identical to
             // the last one still needs its final token.
-            let reused = common_prefix_len(&cached, &tokens).min(tokens.len() - 1);
+            let mut reused = common_prefix_len(&cached, &tokens).min(prompt_len - 1);
 
-            // Everything past the shared prefix is stale - the previous answer
-            // and whatever turn it belonged to - and has to go before the new
-            // tail is decoded into those positions.
-            context
+            // The token match also covers the previous answer when history
+            // retains it exactly. Cleaned or retokenized output only reuses the
+            // prefix that still matches.
+            let trimmed = context
                 .clear_kv_cache_seq(Some(0), Some(reused as u32), None)
                 .map_err(|e| e.to_string())?;
+            if !trimmed {
+                context.clear_kv_cache();
+                reused = 0;
+            }
 
             let fresh = &tokens[reused..];
             let mut batch = LlamaBatch::new(fresh.len().max(1), 1);
@@ -170,13 +176,13 @@ impl LlmTranslator {
                     .map_err(|e| e.to_string())?;
             }
             context.decode(&mut batch).map_err(|e| e.to_string())?;
-            decoded = tokens.clone();
+            decoded = tokens;
 
             // Translation is not a creative task: sampling only adds ways to be
             // wrong.
             let mut sampler = LlamaSampler::greedy();
-            let budget =
-                MAX_OUTPUT_TOKENS_BASE + tokens.len().saturating_mul(MAX_OUTPUT_TOKENS_RATIO);
+            let budget = (MAX_OUTPUT_TOKENS_BASE + prompt_len * MAX_OUTPUT_TOKENS_RATIO)
+                .min(CONTEXT_TOKENS as usize - prompt_len);
 
             // A character can be split across two tokens, so bytes are buffered
             // and only the part that is complete UTF-8 is decoded - decoding
@@ -185,9 +191,8 @@ impl LlmTranslator {
             let mut stream = Stream::new();
             let mut pending: Vec<u8> = Vec::new();
 
-            // Generation picks up where the prompt ended, so the counter is the
-            // position in the context rather than the number of tokens so far.
-            for position in (tokens.len() as i32..).take(budget) {
+            let end = prompt_len + budget;
+            for position in prompt_len..end {
                 let token = sampler.sample(context, -1);
                 if model.is_eog_token(token) {
                     break;
@@ -211,18 +216,23 @@ impl LlmTranslator {
                     }
                 }
 
+                // Decoding produces logits for the next token, which the
+                // final allowed token does not need.
+                if position + 1 == end {
+                    break;
+                }
                 batch.clear();
                 batch
-                    .add(token, position, &[0], true)
+                    .add(token, position as i32, &[0], true)
                     .map_err(|e| e.to_string())?;
                 context.decode(&mut batch).map_err(|e| e.to_string())?;
+                decoded.push(token);
             }
 
             Ok(stream.finish())
         });
 
-        // A failed request leaves the cache in a state nobody has a record of,
-        // so the next one starts from nothing rather than from a guess.
+        // A failed request invalidates our record of the cache.
         self.cached = if result.is_ok() { decoded } else { Vec::new() };
         result
     }
