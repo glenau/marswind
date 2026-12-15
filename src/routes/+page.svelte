@@ -141,19 +141,22 @@
       }),
     );
 
-    // The peak drains slowly, which is what makes a level meter readable rather
-    // than a strobe light. What is drawn climbs towards it a fraction at a time
-    // instead of arriving in one step - a syllable used to take the waterline
-    // up the orb in a single frame, and a jump that size reads as a glitch
-    // rather than as a loud word. Falling needs no easing: the drain is the
-    // easing.
-    timers.push(
-      setInterval(() => {
-        peak = Math.max(0, peak - 0.04);
-        level = level < peak ? level + (peak - level) * 0.3 : peak;
-      }, 50),
-    );
     timers.push(setInterval(() => void refreshState(), 2000));
+  });
+
+  $effect(() => {
+    if (!running) {
+      level = 0;
+      peak = 0;
+      return;
+    }
+
+    // Let the peak drain and ease the rise so syllables stay readable.
+    const meter = setInterval(() => {
+      peak = Math.max(0, peak - 0.04);
+      level = level < peak ? level + (peak - level) * 0.3 : peak;
+    }, 50);
+    return () => clearInterval(meter);
   });
 
   onDestroy(() => {
@@ -211,8 +214,6 @@
       if (running) {
         await stopCapture();
         await stopSession().catch(() => {});
-        level = 0;
-        peak = 0;
       } else {
         // The transcript is deliberately not cleared here. Stopping and
         // starting again is how anyone checks a change, and losing what was on

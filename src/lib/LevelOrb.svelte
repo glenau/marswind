@@ -288,6 +288,10 @@
     }
   }
 
+  .orb:not(.running) :is(.well, .wave, .crest) {
+    animation: none;
+  }
+
   /* The level is still readable standing still - it is the height of the water,
      not the motion, that carries it. */
   @media (prefers-reduced-motion: reduce) {

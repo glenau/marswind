@@ -46,9 +46,10 @@ const QUEUE_CAPACITY: usize = 192_000;
 /// wakes the UI thread for nothing.
 const LEVEL_EVENT_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Blocks a downstream stage may fall behind by before it starts losing audio.
-/// At ~10 blocks per second this is several seconds of slack.
-const SUBSCRIBER_CAPACITY: usize = 64;
+/// Blocks queued while recognition is loading or running an inference pass.
+/// A 1,024-frame resampler chunk is about 21 ms at 48 kHz, so 256 blocks
+/// cover about 5.5 s at 48 kHz and 2.7 s at 96 kHz.
+const SUBSCRIBER_CAPACITY: usize = 256;
 
 const LEVEL_EVENT: &str = "audio://level";
 const RECORDING_EVENT: &str = "audio://recording-finished";
@@ -141,6 +142,8 @@ pub struct CaptureState {
     /// Samples lost because the pump thread could not keep up. Anything other
     /// than zero here is a bug worth chasing.
     pub dropped_samples: u64,
+    /// Blocks a full downstream queue could not accept.
+    pub downstream_dropped_blocks: u64,
     pub recording: bool,
 }
 
@@ -274,6 +277,7 @@ pub struct AudioEngine {
     ring: Arc<Mutex<AudioRing>>,
     recorder: Arc<Mutex<Option<Recorder>>>,
     dropped: Arc<AtomicU64>,
+    downstream_dropped: Arc<AtomicU64>,
     /// Every resampled block goes to each of these.
     subscribers: Subscribers,
 }
@@ -293,6 +297,7 @@ impl AudioEngine {
             ))),
             recorder: Arc::new(Mutex::new(None)),
             dropped: Arc::new(AtomicU64::new(0)),
+            downstream_dropped: Arc::new(AtomicU64::new(0)),
             subscribers: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -319,6 +324,7 @@ impl AudioEngine {
         let source_name = platform::source_name(&selector)?;
 
         self.dropped.store(0, Ordering::Relaxed);
+        self.downstream_dropped.store(0, Ordering::Relaxed);
         self.ring.lock().clear();
 
         let (producer, consumer) = RingBuffer::<f32>::new(QUEUE_CAPACITY);
@@ -333,6 +339,7 @@ impl AudioEngine {
             Arc::clone(&self.ring),
             Arc::clone(&self.recorder),
             Arc::clone(&self.dropped),
+            Arc::clone(&self.downstream_dropped),
             Arc::clone(&self.subscribers),
             Arc::clone(&stop),
             app,
@@ -369,6 +376,10 @@ impl AudioEngine {
         // `running` drops here, tearing down the tap and aggregate device.
 
         *self.recorder.lock() = None;
+        let downstream_dropped = self.downstream_dropped.load(Ordering::Relaxed);
+        if downstream_dropped > 0 {
+            log::warn!("downstream audio queues dropped {downstream_dropped} blocks");
+        }
         log::info!("capture stopped");
         Ok(())
     }
@@ -381,6 +392,7 @@ impl AudioEngine {
             source_name: running.as_ref().map(|r| r.source_name.clone()),
             format: running.as_ref().map(|r| r.format),
             dropped_samples: self.dropped.load(Ordering::Relaxed),
+            downstream_dropped_blocks: self.downstream_dropped.load(Ordering::Relaxed),
             recording: self.recorder.lock().is_some(),
         }
     }
@@ -421,6 +433,7 @@ fn spawn_pump(
     ring: Arc<Mutex<AudioRing>>,
     recorder: Arc<Mutex<Option<Recorder>>>,
     dropped: Arc<AtomicU64>,
+    downstream_dropped: Arc<AtomicU64>,
     subscribers: Subscribers,
     stop: Arc<AtomicBool>,
     app: AppHandle,
@@ -473,7 +486,10 @@ fn spawn_pump(
 
                 ring.lock().push_slice(&resampled);
                 feed_recorder(&recorder, &resampled, &app);
-                broadcast(&subscribers, &resampled);
+                let lost = broadcast(&subscribers, &resampled);
+                if lost > 0 {
+                    downstream_dropped.fetch_add(lost, Ordering::Relaxed);
+                }
 
                 if last_event.elapsed() >= LEVEL_EVENT_INTERVAL {
                     let _ = app.emit(
@@ -495,21 +511,23 @@ fn spawn_pump(
 /// Hands a block to every downstream stage. A stage that has fallen too far
 /// behind loses the block rather than stalling the pipeline, and one that has
 /// gone away is forgotten.
-fn broadcast(subscribers: &Subscribers, samples: &[f32]) {
+fn broadcast(subscribers: &Subscribers, samples: &[f32]) -> u64 {
     let mut subscribers = subscribers.lock();
     if subscribers.is_empty() {
-        return;
+        return 0;
     }
 
     let block: Arc<[f32]> = Arc::from(samples);
+    let mut lost = 0;
     subscribers.retain(|sender| match sender.try_send(Arc::clone(&block)) {
         Ok(()) => true,
         Err(TrySendError::Full(_)) => {
-            log::warn!("a downstream audio stage is behind; dropped a block");
+            lost += 1;
             true
         }
         Err(TrySendError::Disconnected(_)) => false,
     });
+    lost
 }
 
 fn feed_recorder(recorder: &Arc<Mutex<Option<Recorder>>>, samples: &[f32], app: &AppHandle) {
@@ -622,6 +640,22 @@ mod tests {
         sink.push_interleaved(&[0.1, 0.2, 0.3, 0.4, 0.5], 1);
 
         assert_eq!(dropped.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn counts_full_downstream_queues_and_removes_disconnected_subscribers() {
+        let (slow, slow_rx) = bounded(1);
+        let (fast, fast_rx) = bounded(1);
+        let (closed, closed_rx) = bounded(1);
+        drop(closed_rx);
+        let subscribers = Arc::new(Mutex::new(vec![slow, fast, closed]));
+
+        assert_eq!(broadcast(&subscribers, &[0.1]), 0);
+        assert_eq!(&*fast_rx.try_recv().unwrap(), &[0.1]);
+        assert_eq!(broadcast(&subscribers, &[0.2]), 1);
+        assert_eq!(&*fast_rx.try_recv().unwrap(), &[0.2]);
+        assert_eq!(&*slow_rx.try_recv().unwrap(), &[0.1]);
+        assert_eq!(subscribers.lock().len(), 2);
     }
 
     #[test]

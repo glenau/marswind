@@ -311,8 +311,26 @@ fn run(
     stop: &AtomicBool,
 ) -> Result<(), AsrError> {
     let loading = Instant::now();
-    let context =
-        WhisperContext::new_with_params(&config.model_path, WhisperContextParameters::default())?;
+    let selftest = std::env::var_os("MARSWIND_SELFTEST").is_some();
+    let (flash_override, step_override) = if selftest {
+        (
+            std::env::var("MARSWIND_SELFTEST_FLASH_ATTENTION").ok(),
+            std::env::var("MARSWIND_SELFTEST_STEP_MS")
+                .ok()
+                .and_then(|ms| ms.parse::<u32>().ok())
+                .filter(|ms| (100..=5000).contains(ms)),
+        )
+    } else {
+        (None, None)
+    };
+    let flash_attention = match flash_override.as_deref() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+    };
+    let mut context_params = WhisperContextParameters::default();
+    context_params.flash_attn(flash_attention);
+    let context = WhisperContext::new_with_params(&config.model_path, context_params)?;
     let mut state = context.create_state()?;
 
     let mut vad_context_params = WhisperVadContextParams::new();
@@ -321,14 +339,15 @@ fn run(
         WhisperVadContext::new(&config.vad_model_path.to_string_lossy(), vad_context_params)?;
 
     log::info!(
-        "recognition started with model {} in {:?}",
+        "recognition started with model {} in {:?} (flash attention: {flash_attention})",
         config.model_id,
         loading.elapsed()
     );
 
     let threads = recommended_threads();
     let min_samples = (MIN_INFER_SECONDS * SAMPLE_RATE_F) as usize;
-    let step_samples = (STEP_SECONDS * SAMPLE_RATE_F) as usize;
+    let step_seconds = step_override.map_or(STEP_SECONDS, |ms| f64::from(ms) / 1000.0);
+    let step_samples = (step_seconds * SAMPLE_RATE_F) as usize;
     let max_samples = (MAX_WINDOW_SECONDS * SAMPLE_RATE_F) as usize;
 
     let mut window: Vec<f32> = Vec::with_capacity(max_samples + step_samples);
@@ -360,7 +379,7 @@ fn run(
         }
 
         let overlong = window.len() >= max_samples;
-        if window.len() < min_samples || (fresh_samples < step_samples && !overlong) {
+        if window.len() < min_samples || fresh_samples < step_samples {
             continue;
         }
         fresh_samples = 0;
@@ -398,6 +417,13 @@ fn run(
             threads,
         )?;
         let inference_ms = started.elapsed().as_millis() as u64;
+        log::debug!(
+            "inference={inference_ms}ms window={:.1}s speech={:.1}s hypothesis={} silence={:.2}s",
+            seconds(window.len()),
+            speech.total_seconds,
+            hypothesis.len(),
+            speech.trailing_silence
+        );
 
         // The head of the window is audio that has already been captioned, kept
         // only so a word straddling the boundary is not cut in half. Whisper
@@ -445,16 +471,6 @@ fn run(
         // been captioned and then goes quiet would otherwise sit there and be
         // transcribed a second time when speech resumes.
         let phrase_ended = speech.trailing_silence >= FLUSH_SILENCE_SECONDS;
-
-        log::debug!(
-            "window={:.1}s speech={:.1}s hypothesis={} committed={} tentative={} silence={:.2}s inference={inference_ms}ms",
-            seconds(window.len()),
-            speech.total_seconds,
-            hypothesis.len(),
-            row.words.len(),
-            agreement.tentative().len(),
-            speech.trailing_silence
-        );
 
         if phrase_ended || overlong {
             // Nothing more is coming for this phrase, so the tail that was held
