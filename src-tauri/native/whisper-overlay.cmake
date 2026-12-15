@@ -5,14 +5,16 @@ if(_marswind_whisper_overlay_checked)
 endif()
 set(_marswind_whisper_overlay_checked TRUE)
 
-set(patch_file "${CMAKE_CURRENT_LIST_DIR}/reuse-auto-encoder.patch")
-foreach(dependency IN ITEMS "${CMAKE_CURRENT_LIST_FILE}" "${patch_file}")
+set(patch_files
+    "${CMAKE_CURRENT_LIST_DIR}/reuse-auto-encoder.patch"
+    "${CMAKE_CURRENT_LIST_DIR}/reuse-vad-prefix.patch")
+foreach(dependency IN ITEMS "${CMAKE_CURRENT_LIST_FILE}" ${patch_files})
     execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "cargo:rerun-if-changed=${dependency}")
 endforeach()
 
 set(source_file "${CMAKE_CURRENT_SOURCE_DIR}/src/whisper.cpp")
 set(upstream_hash d1e041704c12e20b8eb9596632db3b3b31046348dbb0e493f8a5ab8edd5f4376)
-set(patched_hash fcc1e8799d78004e0761ebf2b633ffbc442a5f033c7bdcfd69f379a3d3da5e08)
+set(patched_hash fa1ab74e15d31ea4365b860edb95785b2b8636a6a7c0d6055d924ee25ef53310)
 file(SHA256 "${source_file}" source_hash)
 if(source_hash STREQUAL patched_hash)
     return()
@@ -39,14 +41,16 @@ endif()
 set(overlay "${CMAKE_CURRENT_BINARY_DIR}/marswind-whisper-overlay")
 set(candidate "${overlay}/src/whisper.cpp")
 configure_file("${original_file}" "${candidate}" COPYONLY)
-execute_process(
-    COMMAND "${patch_command}" -p1 --batch -i "${patch_file}"
-    WORKING_DIRECTORY "${overlay}"
-    RESULT_VARIABLE patch_status
-)
-if(NOT patch_status STREQUAL "0")
-    message(FATAL_ERROR "Could not apply the Marswind whisper.cpp patch")
-endif()
+foreach(patch_file IN LISTS patch_files)
+    execute_process(
+        COMMAND "${patch_command}" -p1 --batch -i "${patch_file}"
+        WORKING_DIRECTORY "${overlay}"
+        RESULT_VARIABLE patch_status
+    )
+    if(NOT patch_status STREQUAL "0")
+        message(FATAL_ERROR "Could not apply ${patch_file}")
+    endif()
+endforeach()
 file(SHA256 "${candidate}" candidate_hash)
 if(NOT candidate_hash STREQUAL patched_hash)
     message(FATAL_ERROR "Patched whisper.cpp source fails verification: ${candidate_hash}")

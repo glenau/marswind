@@ -117,6 +117,17 @@ The benchmark can take a verified candidate weight file through
 `MARSWIND_SELFTEST_ASR_MODEL_PATH` or `MARSWIND_SELFTEST_MT_MODEL_PATH` even
 when the catalog has no entry for that candidate.
 
+On Apple Silicon, the regular Metal build bounds the encoder context for English
+speech with either Turbo model. Set `MARSWIND_SELFTEST_AUDIO_CONTEXT=full` to compare against
+Whisper's original context. The `balanced`, `conservative` and `compact`
+values allow the same test to select a different size without changing the
+app's default. The debug ASR log reports the number of encoder frames used by
+each pass. Core ML uses the model's full context. Auto retries the first window
+of detected non-English speech with the full context before emitting any text.
+Use `MARSWIND_SELFTEST_VAD_PREFIX=0` to measure Silero without CPU prefix reuse.
+The debug log includes full VAD call time, and the score JSON records reused
+chunks alongside the native inference timer.
+
 To compare translators on the same English text without competing ASR work,
 pass the bundled translation worker and each verified GGUF to the replay
 harness. Use `--live-log CLIP=LOG` once for each completed pipeline log you want

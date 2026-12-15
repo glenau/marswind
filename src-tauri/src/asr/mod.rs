@@ -463,6 +463,7 @@ fn run(
     );
 
     let threads = recommended_threads();
+    let log_vad_timing = log::log_enabled!(log::Level::Debug);
     let min_samples = (MIN_INFER_SECONDS * SAMPLE_RATE_F) as usize;
     let step_seconds = step_override.map_or(STEP_SECONDS, |ms| f64::from(ms) / 1000.0);
     let step_samples = (step_seconds * SAMPLE_RATE_F) as usize;
@@ -524,7 +525,12 @@ fn run(
                 trailing_silence: seconds(window.len()),
             }
         } else {
-            detect_speech(&mut vad, &window)?
+            let vad_started = log_vad_timing.then(Instant::now);
+            let speech = detect_speech(&mut vad, &window)?;
+            if let Some(started) = vad_started {
+                log::debug!("vad_elapsed_us={}", started.elapsed().as_micros());
+            }
+            speech
         };
 
         // Silence with nothing part-said behind it: drop all but the tail of the

@@ -1,0 +1,84 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -25,0 +26 @@
++#include <cstdlib>
+@@ -4408,0 +4410,10 @@
++struct whisper_vad_prefix_cache {
++    bool enabled = false;
++    bool report = false;
++    bool valid = false;
++    std::vector<float> samples;
++    std::vector<float> probs;
++    std::vector<uint8_t> hidden;
++    std::vector<uint8_t> cell;
++};
++
+@@ -4426,0 +4438 @@
++    whisper_vad_prefix_cache prefix_cache;
+@@ -4713,0 +4726,6 @@
++#if defined(__APPLE__) && defined(__aarch64__)
++    auto & cache = vctx->prefix_cache;
++    cache.report = std::getenv("MARSWIND_SELFTEST") != nullptr;
++    const char * override = cache.report ? std::getenv("MARSWIND_SELFTEST_VAD_PREFIX") : nullptr;
++    cache.enabled = !vctx->params.use_gpu && (!override || std::strcmp(override, "0") != 0);
++#endif
+@@ -5090 +5108,2 @@
+-    int n_chunks = n_samples / vctx->n_window;
++    const int complete_chunks = n_samples / vctx->n_window;
++    int n_chunks = complete_chunks;
+@@ -5098,2 +5117,8 @@
+-    // Reset LSTM hidden/cell states
+-    ggml_backend_buffer_clear(vctx->buffer, 0);
++    // Compare the entire previous input, including its partial tail, to
++    // distinguish an exact append from a trim or edit.
++    auto & cache = vctx->prefix_cache;
++    const bool cacheable = cache.enabled && n_samples > 0 && n_samples <= 30 * WHISPER_SAMPLE_RATE;
++    const bool append = cacheable && cache.valid && size_t(n_samples) >= cache.samples.size() &&
++        std::memcmp(samples, cache.samples.data(), cache.samples.size() * sizeof(float)) == 0;
++    const int first_chunk = append ? int(cache.probs.size()) : 0;
++    cache.valid = false;
+@@ -5100,0 +5126 @@
++    ggml_backend_buffer_clear(vctx->buffer, 0);
+@@ -5101,0 +5128,5 @@
++    if (append) {
++        ggml_backend_tensor_set(vctx->h_state, cache.hidden.data(), 0, cache.hidden.size());
++        ggml_backend_tensor_set(vctx->c_state, cache.cell.data(), 0, cache.cell.size());
++        std::copy(cache.probs.begin(), cache.probs.end(), vctx->probs.begin());
++    }
+@@ -5111,0 +5143,3 @@
++        if (cache.enabled) {
++            ggml_backend_sched_reset(sched);
++        }
+@@ -5119,0 +5154 @@
++    bool success = true;
+@@ -5121 +5156 @@
+-    for (int i = 0; i < n_chunks; i++) {
++    for (int i = first_chunk; i < n_chunks; i++) {
+@@ -5150,0 +5186 @@
++            success = false;
+@@ -5156,0 +5193,8 @@
++        // Keep recurrent state only at the end of real, complete samples.
++        if (cacheable && i + 1 == complete_chunks) {
++            cache.hidden.resize(ggml_nbytes(vctx->h_state));
++            cache.cell.resize(ggml_nbytes(vctx->c_state));
++            ggml_backend_tensor_get(vctx->h_state, cache.hidden.data(), 0, cache.hidden.size());
++            ggml_backend_tensor_get(vctx->c_state, cache.cell.data(), 0, cache.cell.size());
++        }
++
+@@ -5164,0 +5209,16 @@
++    if (cacheable && success && complete_chunks > 0) {
++        if (append) {
++            cache.samples.insert(cache.samples.end(), samples + cache.samples.size(), samples + n_samples);
++        } else {
++            cache.samples.assign(samples, samples + n_samples);
++        }
++        cache.probs.assign(vctx->probs.begin(), vctx->probs.begin() + complete_chunks);
++        cache.valid = true;
++    }
++    if (cache.report) {
++        WHISPER_LOG_INFO("%s: reused %d of %d VAD chunks\n", __func__, first_chunk, n_chunks);
++    }
++    if (cache.enabled) {
++        // Keep the existing return convention for callers with the cache off.
++        return success;
++    }

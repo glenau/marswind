@@ -133,6 +133,7 @@ RESAMPLE = re.compile(r"^SELFTEST resample calls=(\d+) total_us=(\d+) max_us=(\d
 MT_STARTUP = re.compile(r"translation worker ready, model loaded in (\d+) ms\b")
 MT_QUEUE = re.compile(r"\btranslation queue_ms=(\d+) line=\d+\.\d+\b")
 VAD_PASS = re.compile(r"whisper_vad_detect_speech: vad time = ([\d.]+) ms\b")
+VAD_REUSE = re.compile(r"whisper_vad_detect_speech: reused (\d+) of (\d+) VAD chunks\b")
 ASR_LOG = re.compile(r"^\[.*\b(DEBUG|INFO|WARN)\s+\S+::asr\]\s+(.*)")
 INFERENCE = re.compile(r"^inference=(\d+)ms\b")
 SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\b")
@@ -141,9 +142,10 @@ SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\
 def read_log(path):
     phrases, units, translating, translated = [], [], {}, []
     partial_times = []
-    asr_passes, vad_passes, mt_queues = [], [], []
+    asr_passes, vad_passes, vad_wall, mt_queues = [], [], [], []
     diagnostics = {}
     vad_total = 0.0
+    vad_reused, vad_chunks = 0, 0
     for line in open(path, errors="replace"):
         if match := PHRASE.search(line):
             phrases.append((float(match.group(1)), int(match.group(2)), match.group(3)))
@@ -195,16 +197,26 @@ def read_log(path):
             total = float(match.group(1))
             vad_passes.append(round(total - vad_total, 2) if total >= vad_total else total)
             vad_total = total
+        elif match := VAD_REUSE.search(line):
+            vad_reused += int(match.group(1))
+            vad_chunks += int(match.group(2))
         elif match := ASR_LOG.match(line):
             level, message = match.groups()
             diagnostics.setdefault("translation_skipped_segments", 0)
             if level == "DEBUG" and (match := INFERENCE.match(message)):
                 asr_passes.append(int(match.group(1)))
+            elif level == "DEBUG" and message.startswith("vad_elapsed_us="):
+                vad_wall.append(int(message.removeprefix("vad_elapsed_us=")) / 1000)
             elif level == "WARN" and SKIPPED_SEGMENT.match(message):
                 diagnostics["translation_skipped_segments"] += 1
-    for stage, passes in (("asr_pass", asr_passes), ("vad_pass", vad_passes), ("mt_queue", mt_queues)):
+    for stage, passes in (
+        ("asr_pass", asr_passes), ("vad_pass", vad_passes), ("vad_wall", vad_wall), ("mt_queue", mt_queues)
+    ):
         if passes:
             diagnostics.update(stage_timings(stage, passes))
+    if vad_chunks:
+        diagnostics["vad_reused_chunks"] = vad_reused
+        diagnostics["vad_chunks"] = vad_chunks
     text_times = partial_times + [time for time, _, text in phrases if text.strip()]
     # The self-test emits 0.00 for text received before its playback clock starts.
     first_asr_text = min((time for time in text_times if time > 0), default=None)
