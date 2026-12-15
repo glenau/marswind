@@ -12,12 +12,15 @@
  * costs nothing and an old store simply lacks it - anything missing or
  * nonsensical falls back to the default rather than being trusted.
  */
+import type { ModelKind, ModelStatus } from "./api";
 
 export type Settings = {
   source: string;
+  /** Empty follows the installed model recommendation. */
   asrModel: string;
   /** The language recognition is told to expect. Empty means "work it out". */
   spokenLanguage: string;
+  /** Empty follows the installed model recommendation for the target. */
   mtModel: string;
   targetLanguage: string;
   translateEnabled: boolean;
@@ -42,6 +45,16 @@ export const DEFAULTS: Settings = {
   translateEnabled: true,
   showOriginal: true,
 };
+
+export function selectInstalledModel(
+  models: readonly ModelStatus[],
+  kind: Exclude<ModelKind, "vad">,
+  preferred = "",
+): ModelStatus | undefined {
+  const installed = models.filter((model) => model.kind === kind && model.installed);
+  return installed.find((model) => model.id === preferred) ??
+    installed.find((model) => model.recommended) ?? installed[0];
+}
 
 /**
  * The stored settings, with anything missing or of the wrong type defaulted.

@@ -164,6 +164,8 @@ folder, run `bash scripts/install-macos.sh "$HOME/Applications"`.
    `Small` and `Qwen3 1.7B` (about 1.8 GB). On Apple Silicon with 16 GB or
    more, Marswind recommends `Hy-MT3 1.8B` for Russian subtitles. It uses
    about 1.9 GB with Whisper Turbo and Silero. Downloads are verified by checksum.
+   The default **Automatic** selection follows the recommendation once that
+   model is installed. You can also choose a specific model in **Settings → General**.
    [Model sizes and licenses](docs/MODELS.md)
 3. Press **Start listening** and allow system audio recording when macOS asks.
    You can change this permission in **System Settings → Privacy & Security →

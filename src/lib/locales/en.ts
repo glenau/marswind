@@ -69,6 +69,8 @@ export const strings = {
   "settings.needMt": "Install a translation model below.",
   "settings.detect": "Detect automatically",
   "settings.model": "Model",
+  "settings.modelAutomatic": "Automatic",
+  "settings.modelNotInstalled": "Not installed",
   "settings.interface": "Interface",
   "settings.interfaceNote":
     "How the window itself looks. None of these changes what the app does with sound.",

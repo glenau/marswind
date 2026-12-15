@@ -62,6 +62,8 @@ const it: Dictionary = {
     "settings.needMt": "Installa qui sotto un modello di traduzione.",
     "settings.detect": "Rileva automaticamente",
     "settings.model": "Modello",
+    "settings.modelAutomatic": "Automatico",
+    "settings.modelNotInstalled": "Non installato",
     "settings.interface": "Interfaccia",
     "settings.interfaceNote":
       "L'aspetto della finestra. Niente di tutto questo cambia ciò che l'app fa con l'audio.",

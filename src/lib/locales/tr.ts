@@ -61,6 +61,8 @@ const tr: Dictionary = {
     "settings.needMt": "Aşağıdan bir çeviri modeli kurun.",
     "settings.detect": "Otomatik algıla",
     "settings.model": "Model",
+    "settings.modelAutomatic": "Otomatik",
+    "settings.modelNotInstalled": "Kurulu değil",
     "settings.interface": "Arayüz",
     "settings.interfaceNote":
       "Pencerenin görünüşü. Bunların hiçbiri uygulamanın sesle ne yaptığını değiştirmez.",

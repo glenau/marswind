@@ -58,6 +58,8 @@ const zh: Dictionary = {
     "settings.needMt": "请在下方安装一个翻译模型。",
     "settings.detect": "自动检测",
     "settings.model": "模型",
+    "settings.modelAutomatic": "自动选择",
+    "settings.modelNotInstalled": "未安装",
     "settings.interface": "界面",
     "settings.interfaceNote": "窗口本身的外观。这些都不会改变应用对声音的处理。",
     "settings.language": "语言",

@@ -62,6 +62,8 @@ const uk: Dictionary = {
     "settings.needMt": "Встановіть модель перекладу нижче.",
     "settings.detect": "Визначати автоматично",
     "settings.model": "Модель",
+    "settings.modelAutomatic": "Автоматично",
+    "settings.modelNotInstalled": "Не встановлено",
     "settings.interface": "Інтерфейс",
     "settings.interfaceNote":
       "Як виглядає саме вікно. На те, що застосунок робить зі звуком, це не впливає.",

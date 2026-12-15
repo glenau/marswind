@@ -59,6 +59,8 @@ const ko: Dictionary = {
     "settings.needMt": "아래에서 번역 모델을 설치하세요.",
     "settings.detect": "자동으로 감지",
     "settings.model": "모델",
+    "settings.modelAutomatic": "자동 선택",
+    "settings.modelNotInstalled": "미설치",
     "settings.interface": "인터페이스",
     "settings.interfaceNote":
       "창의 겉모습입니다. 앱이 소리를 다루는 방식은 달라지지 않습니다.",

@@ -48,6 +48,14 @@ For Russian subtitles on Apple Silicon with at least 16 GB, Settings
 recommends `Hy-MT3 1.8B` in the same memory tier. Whisper Turbo Q5, Silero
 and Hy-MT3 together download about 1.9 GB.
 
+**Automatic** uses the recommended model among installed choices and updates
+as models become available or the target language changes. A manually selected
+model remains the preferred choice. You can return to **Automatic** in
+**Settings → General**.
+
+On first launch, the interface and subtitle target follow the first supported
+system language. Saved language preferences take precedence on later launches.
+
 ## The catalog
 
 ### Recognition

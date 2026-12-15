@@ -22,12 +22,14 @@
   import Icon, { type IconName } from "./Icon.svelte";
   import { LOCALES, SPOKEN_LANGUAGES, type Locale, type Translate } from "./i18n";
   import { SIZES, THEMES, type Preferences, type SizeId, type ThemeId } from "./preferences.svelte";
+  import { selectInstalledModel } from "./settings.svelte";
   import type { Language, ModelStatus, SourceInfo } from "./api";
 
   let {
     sources,
     languages,
     models,
+    modelsTargetLanguage,
     locked,
     preferences,
     t,
@@ -44,6 +46,7 @@
     sources: SourceInfo[];
     languages: Language[];
     models: ModelStatus[];
+    modelsTargetLanguage: string | null;
     locked: boolean;
     preferences: Preferences;
     t: Translate;
@@ -70,6 +73,9 @@
 
   const installedAsr = $derived(models.filter((m) => m.kind === "asr" && m.installed));
   const installedMt = $derived(models.filter((m) => m.kind === "mt" && m.installed));
+  const automaticAsr = $derived(selectInstalledModel(models, "asr"));
+  const automaticMt = $derived(modelsTargetLanguage === targetLanguage
+    ? selectInstalledModel(models, "mt") : undefined);
   const vadInstalled = $derived(models.some((m) => m.kind === "vad" && m.installed));
   const selectedSource = $derived(sources.find((s) => s.id === source));
   let section = $state<Section>(untrack(() => installedAsr.length && vadInstalled ? "general" : "models"));
@@ -118,8 +124,11 @@
         <label class="field">
           <span>{t("settings.model")}</span>
           <select bind:value={asrModel} disabled={locked}>
-            {#if installedAsr.length === 0}
-              <option value="">{t("settings.noModel")}</option>
+            <option value="">{t("settings.modelAutomatic")}{automaticAsr ? ` · ${automaticAsr.name}` : ""}</option>
+            {#if asrModel && !installedAsr.some((model) => model.id === asrModel)}
+              <option value={asrModel} disabled>
+                {models.find((model) => model.id === asrModel)?.name ?? asrModel} · {t("settings.modelNotInstalled")}
+              </option>
             {/if}
             {#each installedAsr as model (model.id)}
               <option value={model.id}>{model.name}</option>
@@ -155,8 +164,11 @@
         <label class="field">
           <span>{t("settings.model")}</span>
           <select bind:value={mtModel} disabled={locked || !translateEnabled}>
-            {#if installedMt.length === 0}
-              <option value="">{t("settings.noModel")}</option>
+            <option value="">{t("settings.modelAutomatic")}{automaticMt ? ` · ${automaticMt.name}` : ""}</option>
+            {#if mtModel && !installedMt.some((model) => model.id === mtModel)}
+              <option value={mtModel} disabled>
+                {models.find((model) => model.id === mtModel)?.name ?? mtModel} · {t("settings.modelNotInstalled")}
+              </option>
             {/if}
             {#each installedMt as model (model.id)}
               <option value={model.id}>{model.name}</option>

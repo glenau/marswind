@@ -35,9 +35,19 @@ const LANGUAGE_KEY = "marswind.ui.language";
 const SIZE_KEY = "marswind.ui.size";
 const THEME_KEY = "marswind.ui.theme";
 
-/** What the app opens in before anyone has chosen anything. */
+/** Fallback for an unsupported system language. */
 const DEFAULT_LANGUAGE: Locale = "en";
 const DEFAULT_THEME: ThemeId = "dark";
+
+function preferredLanguage(): Locale {
+  if (typeof navigator === "undefined") return DEFAULT_LANGUAGE;
+  for (const language of [...(navigator.languages ?? []), navigator.language]) {
+    const primary = language?.toLowerCase().split(/[-_]/, 1)[0];
+    const supported = LOCALE_CODES.find((code) => code === primary);
+    if (supported) return supported;
+  }
+  return DEFAULT_LANGUAGE;
+}
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   if (typeof localStorage === "undefined") return fallback;
@@ -46,7 +56,7 @@ function stored<T extends string>(key: string, allowed: readonly T[], fallback: 
 }
 
 export function createPreferences() {
-  let language = $state<Locale>(stored(LANGUAGE_KEY, LOCALE_CODES, DEFAULT_LANGUAGE));
+  let language = $state<Locale>(stored(LANGUAGE_KEY, LOCALE_CODES, preferredLanguage()));
   let theme = $state<ThemeId>(stored(THEME_KEY, THEMES, DEFAULT_THEME));
   let size = $state<SizeId>(
     stored(

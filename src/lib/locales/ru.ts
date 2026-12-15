@@ -62,6 +62,8 @@ const ru: Dictionary = {
     "settings.needMt": "Установите модель перевода ниже.",
     "settings.detect": "Определять автоматически",
     "settings.model": "Модель",
+    "settings.modelAutomatic": "Автоматически",
+    "settings.modelNotInstalled": "Не установлена",
     "settings.interface": "Интерфейс",
     "settings.interfaceNote":
       "Как выглядит само окно. На то, что приложение делает со звуком, это не влияет.",

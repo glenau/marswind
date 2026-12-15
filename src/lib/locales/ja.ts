@@ -60,6 +60,8 @@ const ja: Dictionary = {
     "settings.needMt": "下から翻訳モデルをインストールしてください。",
     "settings.detect": "自動で判別",
     "settings.model": "モデル",
+    "settings.modelAutomatic": "自動選択",
+    "settings.modelNotInstalled": "未インストール",
     "settings.interface": "インターフェイス",
     "settings.interfaceNote":
       "ウィンドウの見た目です。音声の扱いは何も変わりません。",

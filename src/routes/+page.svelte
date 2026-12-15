@@ -8,7 +8,7 @@
   import Transcript from "$lib/Transcript.svelte";
   import { SPOKEN_LANGUAGES } from "$lib/i18n";
   import { createPreferences } from "$lib/preferences.svelte";
-  import { loadSettings, saveSettings } from "$lib/settings.svelte";
+  import { loadSettings, saveSettings, selectInstalledModel } from "$lib/settings.svelte";
   import {
     asrState,
     captureState,
@@ -36,7 +36,8 @@
 
   let sources = $state<SourceInfo[]>([]);
   let languages = $state<Language[]>([]);
-  let models = $state<ModelStatus[]>([]);
+  let modelCatalog = $state<{ targetLanguage: string; models: ModelStatus[] } | null>(null);
+  const models = $derived(modelCatalog?.models ?? []);
 
   let capture = $state<CaptureState | null>(null);
   let asr = $state<AsrState | null>(null);
@@ -56,10 +57,8 @@
   let translateEnabled = $state(saved.translateEnabled);
   let showOriginal = $state(saved.showOriginal);
 
-  // One place they are written back, rather than a `localStorage.setItem` at
-  // every point one of them can change - several of them are also set by the
-  // backend, when a model is chosen for the reader or a session is already
-  // running, and those changes are worth keeping too.
+  // Keep the model preference across sessions. Automatic is saved as an
+  // empty preference so a later catalog can choose a newly installed model.
   $effect(() => {
     saveSettings({
       source,
@@ -80,6 +79,8 @@
   let error = $state("");
   let recognitionFailureHandled = false;
   let stateRequest = 0;
+  let modelRequest = 0;
+  let lastModelTarget = saved.targetLanguage;
   /// The waterline as it is drawn: eased, so a loud syllable raises it rather
   /// than snapping it.
   let level = $state(0);
@@ -141,9 +142,9 @@
     // panel, not the level meter and the polling that come after it.
     try {
       languages = await listLanguages();
-      await Promise.all([refreshSources(), refreshModels(), refreshState()]);
+      const [, installed] = await Promise.all([refreshSources(), refreshModels(), refreshState()]);
       // Nothing is set up on a first run, so the settings are where to start.
-      if (!asrModel || !vadInstalled) view = "settings";
+      if (!selectInstalledModel(installed, "asr", asrModel) || !vadInstalled) view = "settings";
     } catch (e) {
       error = String(e);
       view = "settings";
@@ -160,6 +161,15 @@
     );
 
     timers.push(setInterval(() => void refreshState().catch(() => {}), 2000));
+  });
+
+  $effect(() => {
+    const target = targetLanguage;
+    if (target === lastModelTarget) return;
+    lastModelTarget = target;
+    void refreshModels(target).catch((e) => {
+      if (target === targetLanguage) error = String(e);
+    });
   });
 
   $effect(() => {
@@ -191,17 +201,13 @@
     }
   }
 
-  async function refreshModels() {
-    models = await listModels(targetLanguage);
-
-    const installed = (kind: string) => models.filter((m) => m.kind === kind && m.installed);
-    const pick = (kind: string, current: string) =>
-      installed(kind).some((m) => m.id === current)
-        ? current
-        : (installed(kind).find((m) => m.recommended)?.id ?? installed(kind)[0]?.id ?? "");
-
-    asrModel = pick("asr", asrModel);
-    mtModel = pick("mt", mtModel);
+  async function refreshModels(target = targetLanguage) {
+    const request = ++modelRequest;
+    const snapshot = await listModels(target);
+    if (request === modelRequest && target === targetLanguage) {
+      modelCatalog = { targetLanguage: target, models: snapshot };
+    }
+    return snapshot;
   }
 
   async function refreshState() {
@@ -215,9 +221,6 @@
     translation = nextTranslation;
 
     if (capture.sourceId) source = capture.sourceId;
-    if (asr.modelId) asrModel = asr.modelId;
-    if (translation.modelId) mtModel = translation.modelId;
-    if (translation.targetLanguage) targetLanguage = translation.targetLanguage;
   }
 
   async function stopListening() {
@@ -247,19 +250,24 @@
    * half-started app.
    */
   async function toggleRun() {
+    if (busy) return;
     error = "";
     const stopping = running;
-    if (!stopping && (!asrModel || !vadInstalled)) {
-      view = "settings";
-      error = t(asrModel ? "settings.needVad" : "settings.needAsr");
-      return;
-    }
     busy = true;
     let captureStarted = false;
     try {
       if (stopping) {
         await stopListening();
       } else {
+        const target = targetLanguage;
+        const available = await refreshModels(target);
+        const recognition = selectInstalledModel(available, "asr", asrModel);
+        if (!recognition || !available.some((model) => model.kind === "vad" && model.installed)) {
+          view = "settings";
+          error = t(recognition ? "settings.needVad" : "settings.needAsr");
+          return;
+        }
+        const translator = translateEnabled ? selectInstalledModel(available, "mt", mtModel) : undefined;
         // The transcript is deliberately not cleared here. Stopping and
         // starting again is how anyone checks a change, and losing what was on
         // screen every time made that impossible; there is a Clear button.
@@ -267,10 +275,10 @@
         const session = {
           startedAt: new Date().toLocaleString(),
           source,
-          asrModel,
+          asrModel: recognition.id,
           spokenLanguage,
-          mtModel: translateEnabled ? mtModel : "",
-          targetLanguage: translateEnabled ? targetLanguage : "",
+          mtModel: translator?.id ?? "",
+          targetLanguage: translateEnabled ? target : "",
         };
         await startCapture(session.source);
         captureStarted = true;
@@ -339,9 +347,10 @@
         {sources}
         {languages}
         {models}
+        modelsTargetLanguage={modelCatalog?.targetLanguage ?? null}
         {preferences}
         {t}
-        locked={running}
+        locked={running || busy}
         bind:source
         bind:asrModel
         bind:spokenLanguage
@@ -350,7 +359,7 @@
         bind:translateEnabled
         bind:showOriginal
         onRefreshSources={refreshSources}
-        onModelsChanged={refreshModels}
+        onModelsChanged={() => void refreshModels().catch((e) => { error = String(e); })}
       />
     </div>
   {/if}
