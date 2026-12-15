@@ -201,6 +201,22 @@ fail:
   rounds carry timestamps of windows that no longer exist; trimming by those
   throws away audio nobody has read.
 
+### Automatic language detection
+
+Each Auto window detects the language from its current audio. Whisper.cpp also
+encodes that audio during language detection. Marswind reuses the result for
+the first transcription window when both passes start at the beginning of the
+same audio with the default context size.
+
+The fast path applies to Whisper's built-in encoder. Core ML and other external
+encoders, callback-driven runs, custom offsets or context sizes, and integrated
+VAD retain the original behavior. Marswind runs Silero separately before handing
+audio to Whisper. [Upstream encoder reuse discussion](https://github.com/ggml-org/whisper.cpp/issues/3954)
+
+Cargo applies the checked patch to the native build copy for `whisper-rs-sys`
+0.15.0. The build verifies both source checksums and tracks changes to the patch.
+The registry cache and Git checkout use the original dependency unchanged.
+
 ### Rows and segments
 
 A caption used to be two things at once - the line the reader reads, and the unit

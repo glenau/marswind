@@ -1,0 +1,3 @@
+[env]
+# whisper-rs-sys forwards this option to its private CMake build directory.
+"CMAKE_PROJECT_whisper.cpp_INCLUDE_BEFORE" = { value = "src-tauri/native/whisper-overlay.cmake", relative = true, force = true }

@@ -16,6 +16,14 @@ name = "marswind_lib"
 debug = "line-tables-only"
 incremental = false
 
+# Give the patched native build its own Cargo fingerprint, including when a
+# checkout already has an unpatched whisper-rs-sys build in its target cache.
+[profile.dev.package.whisper-rs-sys]
+codegen-units = 1
+
+[profile.release.package.whisper-rs-sys]
+codegen-units = 1
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -181,3 +181,26 @@ for a smaller working set. Lower sustained GPU utilization remains unverified.
    with an empty model directory, the first Core Audio permission prompt,
    model cancellation and retry, and capture after reopening. Keep unit
    tests, capture fidelity and the timed corpus as separate checks.
+
+## Automatic language detection
+
+The same signed release configuration, with Flash Attention and the same
+Whisper weights, was measured before and after applying the native reuse
+patch. Each row represents one live replay per build on the M4 Pro.
+
+| Clip and mode | Whisper p50, before → after | First ASR text, before → after |
+| --- | ---: | ---: |
+| Fast conversational, Auto | 1,162 → 627 ms | 2.95 → 2.37 s |
+| Fast conversational, fixed English | 587 → 628 ms | 2.37 → 2.37 s |
+| Two speakers, Auto | 1,162 → 754 ms | 3.04 → 2.50 s |
+| Fast conversational, Auto with Qwen3 4B | 1,318 → 721 ms | 3.04 → 2.48 s |
+
+On the public Welsh/English clip the warmer pipeline committed 39 words after
+the patch, up from 12 on that replay. The short Japanese clip retained its
+25.8% character error rate and received initial text sooner (2.95 → 2.35 s).
+The live window boundaries change when inference runs faster. Recognition
+scores from single replays therefore reflect both the model and the window
+schedule. The shorter Auto passes increased pass frequency, and the Metal
+pipeline still averaged roughly 96–98% GPU activity on fast speech. The
+translation run's first subtitle moved from 6.01 to 7.07 s, even though its
+first ASR text arrived earlier.

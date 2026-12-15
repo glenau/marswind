@@ -1,0 +1,20 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -6809,0 +6810,2 @@
++
++    bool reuse_lang_encoder = false;
+@@ -6826,0 +6829,9 @@
++
++        // The language decoder only changes self-attention state. The first
++        // transcription window clears that cache and can use the same encoder
++        // output and cross-attention cache when it has the same audio context.
++        // Leave callback-driven and externally encoded runs on the original path.
++        reuse_lang_encoder = n_samples > 0 && params.offset_ms == 0 &&
++            params.audio_ctx == 0 && state->exp_n_audio_ctx == 0 && !params.vad &&
++            !params.progress_callback && !params.encoder_begin_callback && !params.abort_callback &&
++            !ctx->params.dtw_token_timestamps && !whisper_encode_external(*state);
+@@ -7020 +7031 @@
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (!reuse_lang_encoder && !whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+@@ -7023,0 +7035 @@
++        reuse_lang_encoder = false;
