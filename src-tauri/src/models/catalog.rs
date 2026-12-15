@@ -184,6 +184,21 @@ pub static CATALOG: &[ModelSpec] = &[
         license_url: APACHE_2.1,
     },
     ModelSpec {
+        id: "hy-mt3-1.8b-q4",
+        kind: ModelKind::Mt,
+        name: "Tencent Hy-MT3 1.8B (compressed)",
+        note: "Compact model trained for multilingual translation.",
+        url: concat!(
+            "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/",
+            "02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf"
+        ),
+        file_name: "Hy-MT3-1.8B-Q4_K_M.gguf",
+        size_bytes: 1_348_432_160,
+        sha256: "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        license: APACHE_2.0,
+        license_url: APACHE_2.1,
+    },
+    ModelSpec {
         id: "qwen3-8b-q4",
         kind: ModelKind::Mt,
         name: "Qwen3 8B (compressed)",
@@ -287,7 +302,11 @@ mod tests {
     #[test]
     fn every_entry_states_its_terms() {
         for spec in CATALOG {
-            let expected = if spec.url.contains("/Qwen3-") {
+            let expected = if spec.url.contains("/Qwen3-")
+                || spec
+                    .url
+                    .starts_with("https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/")
+            {
                 APACHE_2
             } else {
                 MIT

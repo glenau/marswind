@@ -26,6 +26,32 @@ const CONTEXT_TOKENS: u32 = 2048;
 const MAX_OUTPUT_TOKENS_BASE: usize = 48;
 const MAX_OUTPUT_TOKENS_RATIO: usize = 3;
 
+const CHATML_TURN_END: &str = "<|im_end|>";
+const HY_MT3_BEGIN: &str = "<｜hy_begin▁of▁sentence｜>";
+const HY_MT3_USER: &str = "<｜hy_User｜>";
+const HY_MT3_ASSISTANT: &str = "<｜hy_Assistant｜>";
+const HY_MT3_TURN_END: &str = "<｜hy_place▁holder▁no▁2｜>";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PromptFormat {
+    ChatMl,
+    HyMt3,
+}
+
+impl PromptFormat {
+    fn from_template(template: Option<&str>) -> Self {
+        if template.is_some_and(|text| {
+            [HY_MT3_BEGIN, HY_MT3_USER, HY_MT3_ASSISTANT, HY_MT3_TURN_END]
+                .into_iter()
+                .all(|marker| text.contains(marker))
+        }) {
+            Self::HyMt3
+        } else {
+            Self::ChatMl
+        }
+    }
+}
+
 self_cell::self_cell!(
     /// A context borrows its model, which makes the pair self-referential.
     /// `self_cell` owns both and hands out the context, with no unsafe code and
@@ -41,6 +67,7 @@ type Context<'model> = LlamaContext<'model>;
 
 pub struct LlmTranslator {
     loaded: LoadedModel,
+    prompt_format: PromptFormat,
     /// The prompt tokens the model's KV cache currently holds.
     ///
     /// Every request repeats the instruction and the conversation so far and
@@ -57,6 +84,12 @@ impl LlmTranslator {
         let params = LlamaModelParams::default();
         let model = LlamaModel::load_from_file(backend, path, &params)
             .map_err(|e| format!("could not load the model: {e}"))?;
+        let template = model.chat_template(None).ok();
+        let prompt_format = PromptFormat::from_template(
+            template
+                .as_ref()
+                .and_then(|template| template.to_str().ok()),
+        );
 
         let context_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(CONTEXT_TOKENS))
@@ -71,6 +104,7 @@ impl LlmTranslator {
 
         Ok(Self {
             loaded,
+            prompt_format,
             cached: Vec::new(),
         })
     }
@@ -93,7 +127,7 @@ impl LlmTranslator {
         target_language: &str,
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
-        let prompt = build_prompt(source, history, target_language);
+        let prompt = build_prompt(source, history, target_language, self.prompt_format);
 
         let cached = std::mem::take(&mut self.cached);
         let mut decoded: Vec<LlamaToken> = Vec::new();
@@ -186,15 +220,9 @@ impl LlmTranslator {
     }
 }
 
-/// Where the model is told to stop. ChatML closes a turn with this, and a
-/// generation that runs past it is one that has started answering itself.
-fn stop_sequence() -> Option<&'static str> {
-    Some("<|im_end|>")
-}
-
 /// Everything the model may emit that must never reach the screen.
 fn markers() -> &'static [&'static str] {
-    &["<|im_end|>", "<think>", "</think>"]
+    &[CHATML_TURN_END, HY_MT3_TURN_END, "<think>", "</think>"]
 }
 
 /// Assembles the answer as it is generated and decides how much of it is safe
@@ -285,10 +313,12 @@ fn hold_back_partial_marker<'a>(text: &'a str, markers: &[&str]) -> &'a str {
 fn strip_markers(raw: &str) -> String {
     let mut text = raw.to_string();
 
-    if let Some(end) = stop_sequence() {
-        if let Some(index) = text.find(end) {
-            text.truncate(index);
-        }
+    if let Some(index) = [CHATML_TURN_END, HY_MT3_TURN_END]
+        .into_iter()
+        .filter_map(|marker| text.find(marker))
+        .min()
+    {
+        text.truncate(index);
     }
 
     while let Some(start) = text.find("<think>") {
@@ -311,8 +341,16 @@ fn strip_markers(raw: &str) -> String {
 /// than as a block of text: the model already knows how to continue a
 /// translation dialogue, and it keeps the current sentence clearly separated
 /// from its context.
-fn build_prompt(source: &str, history: &[Pair], target_language: &str) -> String {
+fn build_prompt(
+    source: &str,
+    history: &[Pair],
+    target_language: &str,
+    prompt_format: PromptFormat,
+) -> String {
     let instruction = instruction(target_language);
+    if prompt_format == PromptFormat::HyMt3 {
+        return build_hy_mt3_prompt(source, history, &instruction);
+    }
 
     let mut prompt = format!("<|im_start|>system\n{instruction} /no_think<|im_end|>\n");
     for pair in history {
@@ -326,6 +364,21 @@ fn build_prompt(source: &str, history: &[Pair], target_language: &str) -> String
         "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
         source.trim()
     ));
+    prompt
+}
+
+/// Render Tencent's GGUF chat template, including the BOS token. llama.cpp's
+/// built-in Hunyuan template formats prior conversation turns differently.
+fn build_hy_mt3_prompt(source: &str, history: &[Pair], instruction: &str) -> String {
+    let mut prompt = format!("{HY_MT3_BEGIN}{instruction}<｜hy_place▁holder▁no▁3｜>");
+    for pair in history {
+        prompt.push_str(&format!(
+            "{HY_MT3_USER}{}{HY_MT3_ASSISTANT}{}{HY_MT3_TURN_END}",
+            pair.source.trim(),
+            pair.target.trim(),
+        ));
+    }
+    prompt.push_str(&format!("{HY_MT3_USER}{}{HY_MT3_ASSISTANT}", source.trim(),));
     prompt
 }
 
@@ -364,7 +417,7 @@ mod tests {
     use super::*;
     #[test]
     fn prompt_names_the_target_language() {
-        let prompt = build_prompt("Good evening.", &[], "Russian");
+        let prompt = build_prompt("Good evening.", &[], "Russian", PromptFormat::ChatMl);
 
         assert!(prompt.contains("into Russian"));
         assert!(prompt.contains("Good evening."));
@@ -378,7 +431,7 @@ mod tests {
             target: "Комитет собрался в понедельник.".into(),
         }];
 
-        let prompt = build_prompt("They voted.", &history, "Russian");
+        let prompt = build_prompt("They voted.", &history, "Russian", PromptFormat::ChatMl);
 
         assert!(prompt.contains("Комитет собрался в понедельник."));
         // The new sentence comes last, after the history.
@@ -386,9 +439,45 @@ mod tests {
     }
 
     #[test]
+    fn hy_mt3_uses_the_turn_markers_from_its_model_template() {
+        let history = [Pair {
+            source: "Good evening.".into(),
+            target: "Добрый вечер.".into(),
+        }];
+        let template = concat!(
+            "<｜hy_begin▁of▁sentence｜>{{ system_message }}<｜hy_place▁holder▁no▁3｜>",
+            "<｜hy_User｜>{{ user }}<｜hy_Assistant｜>{{ assistant }}<｜hy_place▁holder▁no▁2｜>",
+        );
+        let format = PromptFormat::from_template(Some(template));
+        assert_eq!(format, PromptFormat::HyMt3);
+        assert_eq!(PromptFormat::from_template(None), PromptFormat::ChatMl);
+        let prompt = build_prompt("They voted.", &history, "Russian", format);
+        assert_eq!(
+            prompt,
+            format!(
+                "<｜hy_begin▁of▁sentence｜>{}<｜hy_place▁holder▁no▁3｜>\
+                 <｜hy_User｜>Good evening.<｜hy_Assistant｜>Добрый вечер.<｜hy_place▁holder▁no▁2｜>\
+                 <｜hy_User｜>They voted.<｜hy_Assistant｜>",
+                instruction("Russian"),
+            ),
+        );
+    }
+
+    #[test]
     fn output_stops_at_the_end_marker() {
         let cleaned = clean_output("Добрый вечер.<|im_end|>\n<|im_start|>");
         assert_eq!(cleaned, "Добрый вечер.");
+    }
+
+    #[test]
+    fn hy_mt3_end_marker_is_hidden_even_when_split() {
+        let (shown, finished) = stream_of(&[
+            "Добрый ",
+            "вечер.<｜hy_",
+            "place▁holder▁no▁2｜>Следующий ответ",
+        ]);
+        assert_eq!(shown, "Добрый ");
+        assert_eq!(finished, "Добрый вечер.");
     }
 
     #[test]
