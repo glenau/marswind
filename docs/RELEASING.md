@@ -149,14 +149,14 @@ Look for `SELFTEST cancelled tiny` and `SELFTEST PASS installed`.
 ## Publishing
 
 ```bash
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
-gh release create v0.2.0 \
-  src-tauri/target/Marswind-0.2.0-arm64.dmg \
-  src-tauri/target/Marswind-0.2.0-arm64.dmg.sha256 \
-  src-tauri/target/Marswind-0.2.0-x86_64.dmg \
-  src-tauri/target/Marswind-0.2.0-x86_64.dmg.sha256 \
-  --title "Marswind 0.2.0" \
+git tag -a v0.2.1 -m "v0.2.1"
+git push origin v0.2.1
+gh release create v0.2.1 \
+  src-tauri/target/Marswind-0.2.1-arm64.dmg \
+  src-tauri/target/Marswind-0.2.1-arm64.dmg.sha256 \
+  src-tauri/target/Marswind-0.2.1-x86_64.dmg \
+  src-tauri/target/Marswind-0.2.1-x86_64.dmg.sha256 \
+  --title "Marswind 0.2.1" \
   --notes-file notes.md
 ```
 
