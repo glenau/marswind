@@ -1,6 +1,6 @@
 {
   "name": "marswind",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Live subtitles and translation for your computer's audio, running entirely offline",
   "type": "module",
   "keywords": [

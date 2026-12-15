@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Platform: macOS 14.4+](https://img.shields.io/badge/platform-macOS%2014.4%2B-lightgrey.svg)](#対応プラットフォーム)
-[![Version](https://img.shields.io/badge/version-0.1.1-brightgreen.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.2.0-brightgreen.svg)](#)
 
 [English](../../README.md) ·
 [Русский](README.ru.md) ·

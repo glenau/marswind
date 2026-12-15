@@ -6,7 +6,7 @@ Marswind is pre-1.0. Only the latest release, and `main`, get fixes.
 
 | Version | Supported |
 |---|---|
-| 0.1.x | ✅ |
+| 0.2.x | ✅ |
 | older | ❌ |
 
 ## Reporting a vulnerability

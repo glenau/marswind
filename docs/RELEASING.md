@@ -11,15 +11,15 @@ The version is written in four files, and they have to agree:
 
 | File | What reads it |
 |---|---|
-| `src-tauri/tauri.conf.json` | the bundle, and everything downstream of it |
-| `package.json` | npm, and `scripts/build-dmg.sh` for the image name |
+| `src-tauri/tauri.conf.json` | the bundle and the disk image name |
+| `package.json` | npm |
 | `src-tauri/Cargo.toml` | the crate |
 | `translator/Cargo.toml` | the worker crate |
 
-Two more places mention it in prose and should be looked at: the version badge
-at the top of `README.md`, and the supported-versions table in `SECURITY.md`.
-The About panel is not one of them - it reads the version out of the running
-bundle, which is why there is one number on screen and not a fifth copy of it.
+Keep the app version in sync in `package-lock.json` and both Cargo
+lockfiles. Update the version badges in the main and translated READMEs and the
+supported-versions table in `SECURITY.md`. The About panel reads the version
+from the running bundle.
 
 The build number beside it is the commit count, stamped into `Info.plist` by
 `scripts/stamp-build.sh` on every bundled build. Nothing to bump.
@@ -149,12 +149,12 @@ Look for `SELFTEST cancelled tiny` and `SELFTEST PASS installed`.
 ## Publishing
 
 ```bash
-git tag -a v0.1.1 -m "v0.1.1"
-git push origin v0.1.1
-gh release create v0.1.1 \
-  src-tauri/target/Marswind-0.1.1-arm64.dmg \
-  src-tauri/target/Marswind-0.1.1-arm64.dmg.sha256 \
-  --title "Marswind 0.1.1" \
+git tag -a v0.2.0 -m "v0.2.0"
+git push origin v0.2.0
+gh release create v0.2.0 \
+  src-tauri/target/Marswind-0.2.0-arm64.dmg \
+  src-tauri/target/Marswind-0.2.0-arm64.dmg.sha256 \
+  --title "Marswind 0.2.0" \
   --notes-file notes.md
 ```
 
