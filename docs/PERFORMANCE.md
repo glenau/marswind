@@ -259,3 +259,24 @@ recheck, but changed speech boundaries on 131 of 161 polls, with up to 440 ms
 of end-boundary drift. The 250 ms speech and 700 ms trailing-silence gates
 agreed on those clean fixtures. Production retains per-window VAD so the
 boundary behavior remains defined for sliding windows.
+
+## Translation offload
+
+The worker translated 47 reference clauses with its production prompt and
+streaming protocol. The Russian chrF column is the mean over the four Russian
+references. Each row represents one session on the M4 Pro.
+
+| Model and backend | First visible text p50 | Total translation p50 | Russian chrF |
+| --- | ---: | ---: | ---: |
+| Qwen3 4B, Metal | 120 ms | 273 ms | 70.0 |
+| Qwen3 1.7B, Metal | 74 ms | 143 ms | 49.9 |
+| Qwen3 1.7B, CPU | 159 ms | 261 ms | 49.3 |
+| Hy-MT3 1.8B, Metal | 58 ms | 171 ms | 80.2 |
+| Hy-MT3 1.8B, CPU | 144 ms | 286 ms | 80.8 |
+
+With Whisper Auto running on Metal, moving Hy-MT3 to the CPU yielded
+98.1% sampled GPU activity in both warm replays. Worker RSS increased from
+1.50 to 2.55 GiB. Qwen3 1.7B showed 98.6% → 98.3% sampled GPU activity and
+1.53 → 2.32 GiB worker RSS. Whisper alone used most of the GPU on this clip.
+The benchmark verifies CPU-only translation using
+`MARSWIND_SELFTEST_MT_GPU_LAYERS=0`; regular runs use automatic Metal offload.

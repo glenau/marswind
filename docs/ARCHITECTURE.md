@@ -698,6 +698,7 @@ instant. The rest override what the run would otherwise pick for itself:
 | `MARSWIND_SELFTEST_LANGUAGE` | the spoken language | `en`, rather than detecting it |
 | `MARSWIND_SELFTEST_NO_PROMPT` | set to stop feeding captions back to whisper | on |
 | `MARSWIND_SELFTEST_MT_MODEL` | the translation model | what the machine's memory recommends |
+| `MARSWIND_SELFTEST_MT_GPU_LAYERS` | translation layers to offload, with `0` for CPU inference | automatic |
 | `MARSWIND_SELFTEST_TARGET` | the language to translate into | `ru` |
 | `MARSWIND_SELFTEST_OUT` | where `capture` writes its WAV | the app data directory |
 | `MARSWIND_SELFTEST_MODELS_DIR` | where the test finds model files | the app's model directory |

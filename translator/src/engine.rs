@@ -80,8 +80,16 @@ pub struct LlmTranslator {
 }
 
 impl LlmTranslator {
-    pub fn load(backend: &LlamaBackend, path: &Path, threads: i32) -> Result<Self, String> {
-        let params = LlamaModelParams::default();
+    pub fn load(
+        backend: &LlamaBackend,
+        path: &Path,
+        threads: i32,
+        gpu_layers: Option<u32>,
+    ) -> Result<Self, String> {
+        let mut params = LlamaModelParams::default();
+        if let Some(layers) = gpu_layers {
+            params = params.with_n_gpu_layers(layers);
+        }
         let model = LlamaModel::load_from_file(backend, path, &params)
             .map_err(|e| format!("could not load the model: {e}"))?;
         let template = model.chat_template(None).ok();

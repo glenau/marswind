@@ -27,10 +27,18 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let (model_path, threads) = parse_arguments()?;
+    let gpu_layers = std::env::var("MARSWIND_SELFTEST_MT_GPU_LAYERS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .map_err(|_| "MARSWIND_SELFTEST_MT_GPU_LAYERS needs a non-negative integer")
+        })
+        .transpose()?;
 
     let loading = Instant::now();
     let backend = LlamaBackend::init().map_err(|e| e.to_string())?;
-    let mut translator = LlmTranslator::load(&backend, &model_path, threads)?;
+    let mut translator = LlmTranslator::load(&backend, &model_path, threads, gpu_layers)?;
 
     // Everything the app needs to know before it sends work.
     emit(&Ready {
