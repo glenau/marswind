@@ -43,6 +43,10 @@ const MAX_WINDOW_SECONDS: f64 = 20.0;
 /// A delayed reader feeds the normal recognition loop several seconds at a
 /// time. Each pass keeps enough overlap for agreement across the backlog.
 const MAX_READ_SAMPLES: usize = 4 * TARGET_SAMPLE_RATE as usize;
+/// Whisper's encoder downsamples its 10 ms mel frames by two.
+const SAMPLES_PER_ENCODER_FRAME: usize = TARGET_SAMPLE_RATE as usize / 50;
+/// Whisper's flash attention aligns the encoder context to blocks of 256.
+const ENCODER_FRAME_BLOCK: usize = 256;
 /// Trailing silence that ends a phrase.
 const FLUSH_SILENCE_SECONDS: f32 = 0.7;
 /// A window with less speech than this is not worth transcribing. Whisper
@@ -327,6 +331,70 @@ fn spawn_worker(
         .map_err(|e| AsrError::Other(format!("could not start the recognition thread: {e}")))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioContextMode {
+    Full,
+    Conservative,
+    Balanced,
+    Compact,
+}
+
+impl AudioContextMode {
+    fn for_model(model_id: &str) -> Self {
+        if cfg!(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            not(feature = "coreml")
+        )) && matches!(model_id, "large-v3-turbo-q5_0" | "large-v3-turbo")
+        {
+            Self::Balanced
+        } else {
+            Self::Full
+        }
+    }
+
+    fn selftest_override() -> Result<Option<Self>, AsrError> {
+        let selection = std::env::var("MARSWIND_SELFTEST_AUDIO_CONTEXT").ok();
+        let mode = match selection.as_deref() {
+            None => return Ok(None),
+            Some("full") => return Ok(Some(Self::Full)),
+            Some("conservative") => Self::Conservative,
+            Some("balanced") => Self::Balanced,
+            Some("compact") => Self::Compact,
+            Some(other) => {
+                return Err(AsrError::Other(format!(
+                    "unknown self-test audio context '{other}'; expected full, conservative, balanced or compact"
+                )))
+            }
+        };
+        if cfg!(feature = "coreml") {
+            return Err(AsrError::Other(
+                "shortened self-test audio contexts require a build without Core ML".into(),
+            ));
+        }
+        Ok(Some(mode))
+    }
+
+    fn frames(self, samples: usize, model_frames: i32) -> i32 {
+        let (minimum_frames, padding_seconds) = match self {
+            Self::Full => return 0,
+            Self::Conservative => (1024, 2),
+            Self::Balanced => (768, 2),
+            Self::Compact => (512, 1),
+        };
+        let padded_samples = samples + padding_seconds * TARGET_SAMPLE_RATE as usize;
+        let frames = padded_samples
+            .div_ceil(SAMPLES_PER_ENCODER_FRAME)
+            .max(minimum_frames)
+            .next_multiple_of(ENCODER_FRAME_BLOCK);
+        if frames < model_frames as usize {
+            frames as i32
+        } else {
+            0
+        }
+    }
+}
+
 fn run(
     app: &AppHandle,
     mut audio: AudioReader,
@@ -337,6 +405,22 @@ fn run(
 ) -> Result<(), AsrError> {
     let loading = Instant::now();
     let selftest = std::env::var_os("MARSWIND_SELFTEST").is_some();
+    let default_audio_context = AudioContextMode::for_model(&config.model_id);
+    let context_override = if selftest {
+        AudioContextMode::selftest_override()?
+    } else {
+        None
+    };
+    let audio_context = context_override.unwrap_or(default_audio_context);
+    let spoken = config
+        .language
+        .as_deref()
+        .filter(|language| !language.is_empty() && *language != "auto");
+    let check_detected_language =
+        context_override.is_none() && spoken.is_none() && audio_context != AudioContextMode::Full;
+    let english_id = whisper_rs::get_lang_id("en");
+    let mut use_short_context =
+        context_override.is_some() || spoken.is_none_or(|lang| lang == "en");
     let (flash_override, step_override) = if selftest {
         (
             std::env::var("MARSWIND_SELFTEST_FLASH_ATTENTION").ok(),
@@ -356,6 +440,7 @@ fn run(
     let mut context_params = WhisperContextParameters::default();
     context_params.flash_attn(flash_attention);
     let context = WhisperContext::new_with_params(&config.model_path, context_params)?;
+    let model_frames = context.n_audio_ctx();
     let mut state = context.create_state()?;
 
     let mut vad_context_params = WhisperVadContextParams::new();
@@ -459,17 +544,42 @@ fn run(
             String::new()
         };
 
+        let mut audio_ctx_frames = if use_short_context {
+            audio_context.frames(window.len(), model_frames)
+        } else {
+            0
+        };
         let started = Instant::now();
-        let hypothesis = transcribe(
+        let mut hypothesis = transcribe(
             &mut state,
             &window,
             config.language.as_deref(),
             &prompt,
             threads,
+            audio_ctx_frames,
         )?;
+        if check_detected_language {
+            let detected_id = state.full_lang_id_from_state();
+            use_short_context = english_id == Some(detected_id);
+            if audio_ctx_frames > 0 && !use_short_context {
+                // Keep the live benefit for English. On the first non-English
+                // window, discard the shortened hypothesis and retry with
+                // the detected language and its full context.
+                log::debug!("using full audio context for detected language {detected_id}");
+                audio_ctx_frames = 0;
+                hypothesis = transcribe(
+                    &mut state,
+                    &window,
+                    whisper_rs::get_lang_str(detected_id),
+                    &prompt,
+                    threads,
+                    audio_ctx_frames,
+                )?;
+            }
+        }
         let inference_ms = started.elapsed().as_millis() as u64;
         log::debug!(
-            "inference={inference_ms}ms window={:.1}s speech={:.1}s hypothesis={} silence={:.2}s",
+            "inference={inference_ms}ms window={:.1}s speech={:.1}s hypothesis={} silence={:.2}s audio_ctx_frames={audio_ctx_frames}",
             seconds(window.len()),
             speech.total_seconds,
             hypothesis.len(),
@@ -959,9 +1069,11 @@ fn transcribe(
     language: Option<&str>,
     prompt: &str,
     threads: i32,
+    audio_ctx_frames: i32,
 ) -> Result<Vec<Word>, AsrError> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_n_threads(threads);
+    params.set_audio_ctx(audio_ctx_frames);
     params.set_language(language);
     params.set_translate(false);
     params.set_print_special(false);
@@ -1152,6 +1264,27 @@ fn emit(app: &AppHandle, event: TranscriptEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortened_context_grows_with_the_window_and_preserves_right_padding() {
+        let rate = TARGET_SAMPLE_RATE as usize;
+        assert_eq!(AudioContextMode::Full.frames(2 * rate, 1500), 0);
+        assert_eq!(AudioContextMode::Balanced.frames(2 * rate, 1500), 768);
+        assert_eq!(AudioContextMode::Compact.frames(2 * rate, 1500), 512);
+        assert_eq!(AudioContextMode::Compact.frames(10 * rate, 1500), 768);
+        assert_eq!(AudioContextMode::Balanced.frames(20 * rate, 1500), 1280);
+        assert_eq!(AudioContextMode::Compact.frames(29 * rate, 1500), 0);
+        assert_eq!(AudioContextMode::Balanced.frames(2 * rate, 768), 0);
+    }
+
+    #[test]
+    fn unbenchmarked_models_retain_the_full_context() {
+        assert_eq!(AudioContextMode::for_model("small"), AudioContextMode::Full);
+        assert_eq!(
+            AudioContextMode::for_model("medium"),
+            AudioContextMode::Full
+        );
+    }
 
     fn words_from_tokens(tokens: &[(&[u8], f64)]) -> Vec<Word> {
         let mut words = WordBuilder::default();

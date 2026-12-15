@@ -12,7 +12,7 @@ endforeach()
 
 set(source_file "${CMAKE_CURRENT_SOURCE_DIR}/src/whisper.cpp")
 set(upstream_hash d1e041704c12e20b8eb9596632db3b3b31046348dbb0e493f8a5ab8edd5f4376)
-set(patched_hash b6a6938eb7a696c841c82b96a47885334d46aa8a5ec10518b81203a0615720cd)
+set(patched_hash fcc1e8799d78004e0761ebf2b633ffbc442a5f033c7bdcfd69f379a3d3da5e08)
 file(SHA256 "${source_file}" source_hash)
 if(source_hash STREQUAL patched_hash)
     return()

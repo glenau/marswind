@@ -1,20 +1,36 @@
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
-@@ -6809,0 +6810,2 @@
-+
+@@ -6810,0 +6811,2 @@
 +    bool reuse_lang_encoder = false;
-@@ -6826,0 +6829,9 @@
 +
-+        // The language decoder only changes self-attention state. The first
-+        // transcription window clears that cache and can use the same encoder
-+        // output and cross-attention cache when it has the same audio context.
-+        // Leave callback-driven and externally encoded runs on the original path.
-+        reuse_lang_encoder = n_samples > 0 && params.offset_ms == 0 &&
-+            params.audio_ctx == 0 && state->exp_n_audio_ctx == 0 && !params.vad &&
-+            !params.progress_callback && !params.encoder_begin_callback && !params.abort_callback &&
+@@ -6814,0 +6817,14 @@
++        const bool same_encode_window = !params.detect_language && n_samples > 0 && params.offset_ms == 0 &&
++            !params.vad && !params.progress_callback && !params.encoder_begin_callback && !params.abort_callback &&
 +            !ctx->params.dtw_token_timestamps && !whisper_encode_external(*state);
-@@ -7020 +7031 @@
++        const int previous_audio_ctx = state->exp_n_audio_ctx;
++        const bool use_bounded_lang_encoder = same_encode_window && params.duration_ms == 0 &&
++            params.audio_ctx > 0 && params.audio_ctx < whisper_n_audio_ctx(ctx) &&
++            int64_t(n_samples) <= int64_t(params.audio_ctx) * 2 * WHISPER_HOP_LENGTH;
++
++        // Language detection encodes before the normal context assignment.
++        // Match the transcription shape now, but keep the context state and
++        // validation order unchanged on error and other early returns.
++        if (use_bounded_lang_encoder) {
++            state->exp_n_audio_ctx = params.audio_ctx;
++        }
+@@ -6815,0 +6832,3 @@
++        if (use_bounded_lang_encoder) {
++            state->exp_n_audio_ctx = previous_audio_ctx;
++        }
+@@ -6826,0 +6846,6 @@
++
++        // Transcription clears the self-attention cache populated by language
++        // detection. It can reuse encoder and cross-attention data at the same
++        // seek and context length.
++        reuse_lang_encoder = use_bounded_lang_encoder ||
++            (same_encode_window && params.audio_ctx == 0 && previous_audio_ctx == 0);
+@@ -7020 +7045 @@
 -        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
 +        if (!reuse_lang_encoder && !whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
-@@ -7023,0 +7035 @@
+@@ -7023,0 +7049 @@
 +        reuse_lang_encoder = false;
