@@ -244,3 +244,18 @@ phrase about a failure at a substation. Throughput and the time when the
 first text became visible were similar. WER varied from 0.0% to 22.1% across
 the two ring-cursor replays, so these runs support audio preservation and
 provide a startup latency check.
+
+## Voice activity detection
+
+A CPU-only probe compared the pinned Silero implementation over all four
+built-in speech clips. At a fixed window start, lowering VAD from four
+threads to one reduced mean time per poll from 34.0 to 16.2 ms. Probabilities
+and speech boundaries were bit-identical across 153 polls. The app now uses
+one thread for Silero on Apple Silicon.
+
+A stateful prototype averaged 2.1 ms with fixed window starts and the same
+outputs. With moving window starts, it took 2.2 ms versus 11.4 ms for a full
+recheck, but changed speech boundaries on 131 of 161 polls, with up to 440 ms
+of end-boundary drift. The 250 ms speech and 700 ms trailing-silence gates
+agreed on those clean fixtures. Production retains per-window VAD so the
+boundary behavior remains defined for sliding windows.

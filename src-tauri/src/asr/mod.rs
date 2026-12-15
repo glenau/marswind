@@ -359,6 +359,9 @@ fn run(
 
     let mut vad_context_params = WhisperVadContextParams::new();
     vad_context_params.set_use_gpu(false);
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        vad_context_params.set_n_threads(1);
+    }
     let mut vad =
         WhisperVadContext::new(&config.vad_model_path.to_string_lossy(), vad_context_params)?;
 
