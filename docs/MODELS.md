@@ -1,11 +1,9 @@
 # Models
 
-Marswind ships no models. It ships a catalog - ten entries in
-[`src-tauri/src/models/catalog.rs`](../src-tauri/src/models/catalog.rs), each
-with a URL, a size and a SHA-256 - and downloads the ones you ask for on first
-run. That keeps the disk image at about 13 MB instead of several gigabytes, and
-it means the weights on your disk came from the people who published them rather
-than from a copy someone repackaged.
+Marswind downloads the models you choose. Its
+[`catalog`](../src-tauri/src/models/catalog.rs) lists a publisher URL, size and
+SHA-256 for each of the eleven models. Downloading weights on demand keeps the
+disk image at about 13 MB.
 
 Two rules decide what gets a row.
 
@@ -23,17 +21,18 @@ so a row that breaks one fails the build rather than reaching a user.
 
 ## What you need
 
-Two models to start, three files on disk:
+Captions use a recognition model and Silero voice detection. Translation uses
+one additional model.
 
 | | | |
 |---|---|---|
 | **Recognition** | one of six whisper models | 78 MB - 1.6 GB |
-| **Translation** | one of three Qwen3 models | 1.3 - 5.0 GB |
-| **Voice activity** | Silero VAD, installed with either | 865 KB |
+| **Translation** | one of four translation models | 1.3 - 5.0 GB |
+| **Voice activity** | Silero VAD, installed with recognition | 885 KB |
 
-The VAD model is required and small enough not to be a decision. Recognition
-works on its own if you only want subtitles in the spoken language; translation
-needs both.
+Choose a recognition model in **Settings → Models**. Marswind downloads
+Silero VAD with it. If that download is interrupted, you can retry it from
+the Silero VAD row.
 
 Defaults are chosen from installed memory, erring small on purpose - a model
 that runs behind real time makes the app useless, where a smaller one merely
@@ -66,11 +65,13 @@ one is being spoken unless you tell them.
 | Model | Size | Where it fits |
 |---|---|---|
 | `qwen3-1.7b-q4` | 1.3 GB | Below 16 GB. Measurably clumsier |
+| `hy-mt3-1.8b-q4` | 1.35 GB | Compact model trained for multilingual translation |
 | `qwen3-4b-instruct-q4` | 2.5 GB | The default above 16 GB |
 | `qwen3-8b-q4` | 5.0 GB | Steadier on long sentences, slower per line |
 
-All three are Qwen3 in GGUF at Q4_K_M, and all three translate into any of the
-thirteen target languages without a second download.
+All four use GGUF at Q4_K_M and support the thirteen target languages in Marswind.
+Install Hy-MT3 under **Settings → Models**, then select it as the translation
+model under **Settings → General**.
 
 ## Licenses
 
@@ -84,6 +85,7 @@ is a link to the terms. This table is the same information in one place.
 | Qwen3 1.7B | [ggml-org/Qwen3-1.7B-GGUF](https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | Qwen3 4B Instruct | [unsloth/Qwen3-4B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | Qwen3 8B | [unsloth/Qwen3-8B-GGUF](https://huggingface.co/unsloth/Qwen3-8B-GGUF) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| Tencent Hy-MT3 1.8B | [tencent/Hy-MT3-1.8B-GGUF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) | [Apache-2.0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/02969629feae5b30a9c084179517a5de188f8862/LICENSE.txt) |
 
 Marswind never redistributes these weights, so its own MIT license would be
 unaffected whatever the catalog held. Keeping it to MIT and Apache-2.0 is a
@@ -133,11 +135,9 @@ shasum -a 256 path/to/model.gguf
 stat -f %z path/to/model.gguf
 ```
 
-The worker lays every prompt out as ChatML, which is what Qwen and
-Qwen-derived models expect. A model from a family that wants different turn
-markers does not fail; it answers with the markers written out as text, which is
-a confusing bug to chase from a transcript. Adding one means teaching
-`translator/src/engine.rs` its format first.
+The worker formats Qwen prompts as ChatML and recognizes the Hy-MT3 format from
+its GGUF chat template. If a new model needs different turn markers, add its
+format to `translator/src/engine.rs` and check a conversation with history.
 
 The catalog's tests check that every entry is uniquely addressable, that its
 digest is well formed, that its URL ends in its file name, that the license on

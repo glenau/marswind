@@ -63,7 +63,7 @@ They are separate because they have to be - see
                              │ speech windows
                              ▼
                   ┌──────────────────────┐
-                  │  whisper.cpp         │  Metal / CoreML on Apple Silicon
+                  │  whisper.cpp         │  Metal on macOS
                   │  LocalAgreement-2    │  freezes words that stop moving
                   └──────────┬───────────┘
                              │ rows (to read) and segments (to translate)
@@ -94,7 +94,7 @@ one wrong.
 |---|---|---|
 | `capture` | OS audio callback | Real-time: any blocking is an audible dropout. Writes to a lock-free queue, allocates nothing |
 | `pump` | downmix, resample, level, ring buffer | Cheap but continuous; must never wait on inference |
-| `asr` | VAD + whisper.cpp | Holds the GPU or the Neural Engine for hundreds of milliseconds at a time |
+| `asr` | VAD + whisper.cpp | Runs voice activity detection on the CPU and recognition on the GPU |
 | `mt` | talking to the translator process | Runs while ASR is already working on the next window |
 | UI (main) | Tauri, the window, events | Never blocked by inference |
 
@@ -168,8 +168,8 @@ live captioner.
 **whisper.cpp** through `whisper-rs`, chosen over faster-whisper because:
 
 - no Python or CTranslate2 dependency - the app stays a bundle of two binaries;
-- on Apple Silicon the encoder can run on the Neural Engine through CoreML and
-  the decoder on Metal, where faster-whisper is CPU-bound on macOS;
+- the macOS build uses Metal. The optional upstream Core ML encoder requires
+  an additional model file and a build with Core ML enabled;
 - the same code runs on CPU, Vulkan or CUDA elsewhere without a build per
   backend;
 - Silero VAD is built in, so voice activity detection needs no second runtime.
@@ -307,15 +307,12 @@ Whisper can only translate **into English** (`task=translate`), so every other
 target language needs a separate engine. Engines sit behind one enum and one
 config, so a lighter one can be added without the rest of the pipeline noticing.
 
-### The engine: a small instruct model
+### The translation engine
 
-Qwen3 1.7B/4B/8B in GGUF through llama.cpp, all Q4_K_M. This is heavier than a
-dedicated MT model and buys two things worth the weight:
-
-- **any language pair** without downloading another model;
-- **context** - previous captions go into the prompt as conversation turns, so a
-  sentence that continues the one before it is translated as a continuation
-  rather than in isolation.
+The worker loads Qwen3 1.7B, 4B or 8B, or Tencent Hy-MT3 1.8B through llama.cpp.
+All four are Q4_K_M GGUF models. Each translates into the app's thirteen target
+languages and receives previous captions as conversation turns so it can carry
+context across fragments.
 
 Because captions are clauses rather than sentences, the prompt says so: each
 message is the next piece of one continuous speech, a fragment is to stay a
@@ -323,11 +320,10 @@ fragment, and a sentence the speaker has not finished is not to be finished for
 them. Without that the model completes the thought it thinks it heard, and the
 next caption then translates the same words again.
 
-**The prompt is ChatML**, which is what Qwen expects, and the worker writes no
-other layout. A model from a family with different turn markers does not fail on
-the wrong one - it answers with the markers written out as text and no idea
-where its turn ends - so a new family means teaching the worker its format
-rather than adding a catalog entry and hoping.
+The worker formats Qwen prompts as ChatML. It identifies Hy-MT3 by the turn
+markers in its GGUF template and follows Tencent's layout for the instruction,
+conversation history and current caption. Both formats keep the existing prefix
+cache for repeated turns.
 
 ### Why translation runs in its own process
 
@@ -412,6 +408,7 @@ translator is no longer taking the GPU away from it.
 | Model | Size | Prompt family | Where it fits |
 |---|---|---|---|
 | `qwen3-1.7b-q4` | ~1.3 GB | ChatML | Below 16 GB. Measurably clumsier |
+| `hy-mt3-1.8b-q4` | ~1.35 GB | Tencent Hy-MT3 | Compact model trained for multilingual translation |
 | `qwen3-4b-instruct-q4` | ~2.5 GB | ChatML | The default above 16 GB |
 | `qwen3-8b-q4` | ~5.0 GB | ChatML | Steadier on long sentences, slower per line |
 
@@ -419,8 +416,8 @@ Thirteen target languages, listed in `src-tauri/src/translate/language.rs`. The
 **English** name of the language is what goes into the prompt - instruction-tuned
 models respond to "Russian" far more reliably than to "ru".
 
-Translation quality is now limited by recognition rather than by the translator:
-the remaining bad output traces back to a misheard source word nearly every time.
+Recognition errors carry into the translation. A model comparison can use the
+reference transcripts as input to measure translation separately.
 
 ### A lighter engine, considered
 
@@ -679,6 +676,15 @@ instant. The rest override what the run would otherwise pick for itself:
 | `MARSWIND_SELFTEST_MT_MODEL` | the translation model | what the machine's memory recommends |
 | `MARSWIND_SELFTEST_TARGET` | the language to translate into | `ru` |
 | `MARSWIND_SELFTEST_OUT` | where `capture` writes its WAV | the app data directory |
+| `MARSWIND_SELFTEST_MODELS_DIR` | where the test finds model files | the app's model directory |
+| `MARSWIND_SELFTEST_HISTORY_DIR` | where test transcripts are saved | the app's transcript directory |
+| `MARSWIND_SELFTEST_FLASH_ATTENTION` | force Flash Attention off (`0`) or on (`1`) for A/B runs | the app default |
+| `MARSWIND_SELFTEST_STEP_MS` | minimum fresh audio between recognition passes, 100–5000 ms | the app default |
+
+Set `RUST_LOG=info,marswind_lib::asr=debug` to log each Whisper pass and its
+elapsed time. The self-test reports capture callback overflow separately from
+blocks a downstream stage failed to accept. See [the performance audit](PERFORMANCE.md)
+for the measurement protocol.
 
 A fixture corpus with a known English reference is the reason the language is
 pinned rather than detected: letting the run decide adds a second source of

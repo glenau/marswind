@@ -74,7 +74,9 @@ System audio  →  resample to 16 kHz mono  →  voice activity detection (Siler
 Everything below the interface runs in Rust on dedicated threads, and
 translation runs in a separate binary because whisper.cpp and llama.cpp cannot
 share one process. The design and the reasoning behind it are in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). See
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) for disk usage, benchmarks and the
+performance work plan.
 
 Measured on Apple Silicon with the default models, on the synthetic fixture
 corpus in [tests/](tests/README.md) - medians of three runs per clip: the first
@@ -105,16 +107,16 @@ capture goes through the native OS APIs.
 |---|---|
 | macOS | 14.4 or newer, Apple Silicon or Intel |
 | Memory | 8 GB for recognition alone, 16 GB with translation |
-| Disk | 0.1-6.5 GB for the models you choose |
-| To build | [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20+, cmake (`brew install cmake`) |
+| Disk | About 80 MB to 6.7 GB for one recognition model and optional translation |
 
 ## Install
 
 ### Download it
 
-The [latest release](https://github.com/glenau/marswind/releases/latest) has a
-`.dmg`. Open it, drag Marswind to Applications, done - about 13 MB, since the
-models are downloaded later and only the ones you pick.
+On Apple Silicon, download the `arm64.dmg` from the
+[latest release](https://github.com/glenau/marswind/releases/latest), open it
+and drag Marswind to Applications. The image is about 13 MB. On an Intel Mac,
+build from source using the steps below.
 
 **macOS will refuse to open it on the first try.** The image is signed but not
 notarized: there is no paid Developer ID certificate behind this project, and
@@ -135,33 +137,37 @@ the one that works everywhere.
 
 ### Or build it
 
+Install the Xcode Command Line Tools (`xcode-select --install`), stable
+[Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20 or newer with npm,
+and [CMake](https://cmake.org) (`brew install cmake` if you use Homebrew). Then
+run these commands in Terminal.
+
 ```bash
 git clone https://github.com/glenau/marswind.git
 cd marswind
-npm install
-npm run install:macos
+bash scripts/install-macos.sh
 ```
 
-That builds the translation worker, builds the release bundle, ad-hoc signs it
-and copies it to `/Applications/Marswind.app`. The first build takes several
-minutes - whisper.cpp and llama.cpp are compiled from source. Nothing else is
-needed: no submodules to check out, no libraries to install by hand, and no
-models to fetch before starting.
+The script checks your tools, installs the locked npm dependencies as needed,
+builds the worker and app, and signs and verifies the bundle before copying it
+to `/Applications/Marswind.app`. The first build downloads dependencies and
+compiles whisper.cpp and llama.cpp. To install in your own Applications
+folder, run `bash scripts/install-macos.sh "$HOME/Applications"`.
 
 ### First run
 
-1. `open /Applications/Marswind.app`
-2. macOS asks for the **Audio Recording** permission. Say yes - without it the
-   app hears nothing. If it was refused, grant it again in System Settings →
-   Privacy & Security → Audio Recording.
-3. Open **Settings** and download one recognition model and one translation
-   model. `Large v3 Turbo (compressed)` and `Qwen3 4B Instruct` are the defaults
-   on a machine with 16 GB or more; `Small` and `Qwen3 1.7B` fit in 8 GB. Around
-   3 GB of downloads, verified against a published checksum as they arrive.
-   Each row names the license the weights come under - see
-   [docs/MODELS.md](docs/MODELS.md).
-4. Press **Start listening**, then play something with speech. There are four
-   sample clips in Settings if you would rather not go and find a video.
+1. Open Marswind from Applications.
+2. In **Settings → Models**, install a recognition model. Marswind installs
+   the small Silero voice detection model with it. For translation, also
+   install a translation model. On a Mac with 16 GB or
+   more, the recommended pair is `Large v3 Turbo (compressed)` and
+   `Qwen3 4B Instruct` (about 3.1 GB). The recommended pair for 8 GB is
+   `Small` and `Qwen3 1.7B` (about 1.8 GB). Downloads are verified by checksum.
+   [Model sizes and licenses](docs/MODELS.md)
+3. Press **Start listening** and allow system audio recording when macOS asks.
+   You can change this permission in **System Settings → Privacy & Security →
+   Screen & System Audio Recording**. [Apple's audio permission guide](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac)
+4. Play something with speech, such as one of the four sample clips in Settings.
 
 Two things worth knowing about a copy you built yourself:
 
@@ -169,8 +175,8 @@ Two things worth knowing about a copy you built yourself:
   audio permission persists - but rebuilding produces a new identity and macOS
   asks for the permission again. A Developer ID certificate is what removes
   this, and there is none yet.
-- **Do not move the app while it is running.** To update it, rerun
-  `npm run install:macos`; it replaces `/Applications/Marswind.app` in place.
+- Quit Marswind before updating a source build, then rerun the install script
+  with the same destination.
 
 ### Updating
 
@@ -182,8 +188,8 @@ is the same drag as the first time.
 Nothing checks on its own. There is no timer and no check at launch, because the
 app makes no network request you did not press a button for.
 
-A copy you built yourself updates the way it was installed: `npm run
-install:macos` again.
+A copy you built yourself updates the way it was installed. Update your
+checkout, then rerun `bash scripts/install-macos.sh` with the same destination.
 
 ### Building a disk image
 
@@ -198,13 +204,15 @@ above. [docs/RELEASING.md](docs/RELEASING.md) is the checklist around it.
 
 ## Development
 
-`tauri dev` produces a bare executable with no `Info.plist` and no signature,
-and Core Audio process taps refuse to work in that shape. Use this instead - it
-builds a debug bundle, signs it and launches it:
+Build, sign and launch a debug bundle with the following command. Core Audio
+process taps require the bundle's signature and usage description.
 
 ```bash
 npm run dev:macos
 ```
+
+For checkout layout and build cache cleanup, see
+[CONTRIBUTING.md](CONTRIBUTING.md#build-files-and-disk-space).
 
 | Command | What it does |
 |---|---|
@@ -232,12 +240,8 @@ npm run build:sidecar
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-The first line is needed once, and then only after a `cargo clean`. Tauri
-bundles the translation worker as a sidecar, so its build script refuses to
-build `src-tauri` at all until the binary is there - on a fresh clone, `cargo
-test` on its own stops at `resource path 'binaries/marswind-translator-…'
-doesn't exist`. Every `npm run` build command does this step for you; `cargo`
-run directly does not.
+Build the sidecar before running Cargo directly on a fresh checkout. The
+macOS app build scripts do this automatically.
 
 The pipeline scripts need a built and signed bundle, and models installed:
 

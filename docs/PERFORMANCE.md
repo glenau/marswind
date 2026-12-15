@@ -1,0 +1,183 @@
+# Performance and disk audit
+
+The measurements below were taken on Apple Silicon (M4 Pro). The fixtures
+use synthesized English speech with Russian reference translations.
+
+## Checkout size
+
+| What was measured | Size |
+| --- | ---: |
+| File sizes summed by path before cleanup | 39.44 GB |
+| Allocated blocks summed by path before cleanup | 39.66 GB |
+| Checkout blocks with hard links counted once, before cleanup | 16.90 GB |
+| Checkout blocks with hard links counted once, after cleanup | 0.23 GB |
+| Tracked files before the audit | 9.11 MB |
+| Installed app bundle | 27.9 MB |
+| Installed model weights in Application Support | 3.07 GB |
+
+Finder's figure was reproduced by summing each path. 68,096 paths shared
+9,594 inodes, mostly in the Rust debug build. Use `du -sk .` for the
+hard-link-aware allocation and `du -lsk .` to count links separately. The
+block figures do not account for any sharing or snapshots below the filesystem
+inode layer.
+
+Removed the reproducible Rust outputs under `src-tauri/target` and
+`translator/target`. The app bundles, disk images, checksum, bundled sample
+audio and test fixtures were retained. Models, transcripts and recordings live
+outside the checkout. The desktop crate now only builds the Rust library
+format used by the desktop binary. Dev builds keep line tables and omit
+incremental codegen. The build scripts accept `CARGO_TARGET_DIR` for keeping
+these outputs outside the checkout.
+
+On clean targets, the same `cargo test --locked --manifest-path
+src-tauri/Cargo.toml` command used 2.79 GB before these changes and 1.73 GB
+afterward, a 38% reduction in allocated blocks. A source build and signed
+install on the same machine took 104 seconds with the Cargo dependencies
+and release worker already cached.
+
+## Reproducing timing and quality measurements
+
+Use the [signed app and existing fixtures](../tests/README.md). Run one app at
+a time, use the same binary and model files for both conditions, and compare
+the same clips and spoken language. The self-test defaults to fixed English.
+Measure Auto as its own condition using `MARSWIND_SELFTEST_LANGUAGE=auto`.
+
+```bash
+RUST_LOG=info,marswind_lib::asr=debug \
+  MARSWIND_SELFTEST_HISTORY_DIR=/tmp/marswind-test-history \
+  MARSWIND_SELFTEST_FLASH_ATTENTION=0 \
+  tests/run-pipeline.sh --label metal-baseline --runs 3 --out /tmp/marswind-baseline
+```
+
+For comparison repeat with `MARSWIND_SELFTEST_FLASH_ATTENTION=1`, a new label
+and output directory, then use `python3 tests/report.py DIR1 DIR2`. Collect
+model load time, median and p95 of the per-pass inference log, first subtitle,
+WER, chrF, capture and downstream losses, and translation segments skipped.
+For relative GPU load, sample `Device Utilization %` from
+`ioreg -r -d 1 -w 0 -c IOAccelerator` in the same part of playback. This is
+whole-device activity. Sample the app and worker RSS separately and report
+the time window, as RSS can double-count shared pages. Record the first cold
+start separately from steady-state runs.
+
+## Local results
+
+The 440 Hz reference tone was captured from a 48 kHz stereo device and
+resampled to 16 kHz mono. It measured 440 Hz, steady amplitude 0.3499
+against 0.35, and 0.000% harmonic energy at the test's display precision.
+The capture callback reported zero lost samples.
+
+The following pairs used the same signed dev app, Whisper large-v3-turbo
+Q5_0, Qwen3 4B Q4_K_M and the original 500 ms step and 64-block audio queue.
+Each condition was run once per clip. The GPU column is the mean sampled
+device activity between process age 3 s and the clip duration. WER and chrF
+vary with where the live capture divides audio into windows.
+
+| Clip | Spoken language | Whisper p50, off → on | Whisper p95, off → on | WER, off → on | chrF, off → on | GPU, off → on |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Named entities | English | 672 → 621 ms | 890 → 793 ms | 19.3 → 12.3% | 63.8 → 60.9 | 98.5 → 98.6% |
+| Two speakers | English | 665 → 606 ms | 865 → 755 ms | 12.3 → 15.8% | 73.0 → 62.8 | 94.1 → 94.9% |
+| Fast conversational | English | 682 → 613 ms | 909 → 777 ms | 7.1 → 12.9% | 51.5 → 55.1 | 95.9 → 98.4% |
+| Fast conversational | Auto | 1,382 → 1,249 ms | 1,645 → 1,529 ms | 10.0 → 5.7% | 52.5 → 57.9 | 95.8 → 96.1% |
+
+With Flash Attention enabled, warm runs showed lower median time per
+Whisper pass, while the pipeline continued to saturate the GPU. WER and chrF
+moved in both directions. The cold news baseline is excluded from the table:
+loading Whisper took 6.54 s, loading translation took 9.14 s and the audio
+subscriber dropped 230 blocks. On warm launches the measured model loads
+were roughly 0.17 s for Whisper and 0.31 s for translation. The Auto runs
+dropped 66 and 37 downstream blocks respectively, despite zero dropped
+samples at the capture callback.
+
+The CPU VAD also revisits the overlapping window. In the four final release
+comparisons its per-clip median was 113–172 ms, outside the Whisper inference
+timings in the table.
+
+On the revised release build, a warm Auto pass of `fast-conversational`
+with the 256-block queue and 1,750 ms step reported zero losses. A cold Auto
+run at 500 ms still lost 27 blocks while Whisper loaded in 6.20 s. On the
+warm English news clip, raising the step from 500 to 1,000 ms reduced the
+number of passes from 38 to 27 and increased first-subtitle time from 5.9 s
+to 6.7 s. Sampled GPU activity remained about 96–97%. The default step
+stays at 500 ms. Flash Attention is enabled on Apple Silicon. The level
+indicator's animations and smoothing timer run only during capture.
+
+The standalone recognition suite's single-run WER was 10.4% on news,
+14.0% on names and 17.1% on fast speech, all within their limits. Its
+first two-speaker run scored 29.8% with a 20% limit. On the existing
+three-run protocol with Flash Attention enabled, WER was 12.3%, 19.3%
+and 15.8%, with a median of 15.8%. With it disabled the three scores were
+21.1%, 15.8% and 3.5%, for the same median.
+
+### Translation-only comparison
+
+The same locked llama.cpp ran 47 clauses from the English fixture text
+using model-specific prompt formats, greedy decoding, 2,048 context tokens
+and prompt-prefix cache reuse. Inputs were the fixture reference transcripts.
+The French translation had one scratch reference for the
+named-entities fixture. The Russian score is the mean of four fixture scores.
+
+| Metric | Qwen3 4B Q4_K_M | Hy-MT3 1.8B Q4_K_M |
+| --- | ---: | ---: |
+| Median time to first generated token | 103 ms | 31 ms |
+| Median generation time | 282 ms | 173 ms |
+| p95 generation time | 434 ms | 257 ms |
+| Generation rate | 67.3 token/s | 115.8 token/s |
+| Russian chrF | 70.0 | 80.2 |
+| French chrF, named entities | 78.0 | 87.1 |
+| Metal model buffer | 2,376 MiB | 1,281 MiB |
+
+Hy-MT3 scored higher on three of the four Russian references. It preserved
+the date and time in the named-entities clip and sometimes used incorrect
+Russian case endings. These are translation-only measurements from one run
+per model.
+
+### Translation in the signed app
+
+Both workers were warmed before running the final release app with
+Flash Attention, the 256-block audio queue and the 500 ms step.
+Each model ran each clip once, using the same Whisper weights.
+
+| Clip | chrF, Qwen3 → Hy-MT3 | First translated subtitle | Median wait to first translated word | Mean GPU activity |
+| --- | ---: | ---: | ---: | ---: |
+| Named entities, fixed English | 64.0 → 73.4 | 6.10 → 5.98 s | 378 → 374 ms | 96.2 → 98.6% |
+| Fast conversational, Auto | 58.8 → 63.0 | 5.92 → 5.70 s | 341 → 177 ms | 99.1 → 98.9% |
+
+All four runs had zero capture losses, downstream audio drops and skipped
+translation segments. Peak worker RSS was about 2.73 GiB with Qwen3 and
+1.50 GiB with Hy-MT3. The end-to-end measurements support choosing Hy-MT3
+for a smaller working set. Lower sustained GPU utilization remains unverified.
+
+## Work plan
+
+1. **Make the default Auto mode cheaper.** The pinned Whisper code runs the
+   encoder for language detection before the normal encoding pass. Evaluate
+   reusing that encoding for the first decode window and retaining the
+   same language switching behavior. Measure fixed-language, monolingual
+   Auto and recordings with language changes before changing Auto. Profile
+   incremental VAD separately and check where it closes phrases.
+2. **Preserve speech through first launch.** Expose model readiness in the
+   interface and test playback that starts while weights are loading. Measure
+   startup time and drops separately from steady-state recognition.
+3. **Measure translation and recognition separately.** Both current engines
+   share Metal. Compare Qwen3 1.7B, Qwen3 4B and Hy-MT3 1.8B on the same
+   short segments, including proper names, numbers and Russian inflection.
+   Compare CPU and Metal offload for the smaller models with Whisper running,
+   using time to first word and GPU activity to evaluate the trade-off.
+   The official Hy-MT3 Q4_K_M is 1.35 GB, 46% smaller than the current 4B
+   file, and needs its own prompt format. [Model card](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)
+   [Prompt template](https://huggingface.co/tencent/Hy-MT3-1.8B/blob/main/chat_template.jinja)
+4. **Test a Neural Engine route on its own.** Start with the existing Whisper
+   encoder in Core ML and record the extra weight size, GPU occupancy and
+   end-to-end delay. Qwen3-ASR-0.6B is a streaming candidate for a separate
+   backend with a smaller language set. Compare on a real multilingual
+   corpus before making a model or backend the default. [Whisper Core ML](https://github.com/ggml-org/whisper.cpp#core-ml-support)
+   [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)
+5. **Broaden the quality corpus.** Add real speech with accents, music and
+   overlapping speakers, and fixtures that switch language mid-stream. Add
+   character error rate and first-visible-text timing for Chinese and
+   Japanese, where word splitting on spaces misses typical subtitle text.
+6. **Validate distribution on a clean Mac.** Check the download-and-install
+   path on Apple Silicon and the source path on Intel. Verify first launch
+   with an empty model directory, the first Core Audio permission prompt,
+   model cancellation and retry, and capture after reopening. Keep unit
+   tests, capture fidelity and the timed corpus as separate checks.
