@@ -72,6 +72,16 @@
       "name": "japanese-audiobook-street",
       "variant_of": "japanese-audiobook-long",
       "background": {"source": "berlin-street", "snr_db": 10}
+    },
+    {
+      "name": "welsh-english-overlap",
+      "variant_of": "welsh-english-switch",
+      "background": {"source": "arfor-91", "offset_ms": 650, "snr_db": 6}
+    },
+    {
+      "name": "japanese-audiobook-music",
+      "variant_of": "japanese-audiobook-long",
+      "background": {"music": true, "snr_db": 10}
     }
   ]
 }

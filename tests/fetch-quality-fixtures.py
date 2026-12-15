@@ -70,11 +70,38 @@ def samples(pcm):
     return values
 
 
+def pcm_bytes(values):
+    pcm = array("h", values)
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    return pcm.tobytes()
+
+
+def music_bed(frame_count, sample_rate):
+    """Generate an arpeggio with smoothed notes and a second harmonic."""
+    notes_hz = (261.63, 329.63, 392.00, 523.25, 220.00, 261.63, 329.63, 440.00,
+                174.61, 220.00, 261.63, 349.23, 196.00, 246.94, 293.66, 392.00)
+    note_frames = round(sample_rate * 0.375)
+    attack_frames = sample_rate * 0.025
+    release_frames = sample_rate * 0.060
+    music = []
+    for frame in range(frame_count):
+        note, position = divmod(frame, note_frames)
+        frequency = notes_hz[note % len(notes_hz)]
+        phase = math.tau * frequency * position / sample_rate
+        envelope = min(
+            1.0,
+            position / attack_frames,
+            (note_frames - 1 - position) / release_frames,
+            (frame_count - 1 - frame) / release_frames,
+        )
+        music.append(round(12000 * envelope * (math.sin(phase) + 0.25 * math.sin(phase * 2))))
+    return pcm_bytes(music)
+
+
 def mix_background(speech, noise, snr_db):
+    noise = samples(noise.ljust(len(speech), b"\x00")[:len(speech)])
     speech = samples(speech)
-    noise = samples(noise)[:len(speech)]
-    if len(noise) != len(speech):
-        raise ValueError("the background recording is shorter than the speech")
     speech_energy = sum(value * value for value in speech)
     noise_energy = sum(value * value for value in noise)
     if not speech_energy or not noise_energy:
@@ -83,10 +110,21 @@ def mix_background(speech, noise, snr_db):
     mixed = [voice + gain * ambient for voice, ambient in zip(speech, noise)]
     peak = max(abs(value) for value in mixed)
     headroom = min(1.0, 32767 / peak)
-    result = array("h", (round(value * headroom) for value in mixed))
-    if sys.byteorder == "big":
-        result.byteswap()
-    return result.tobytes()
+    return pcm_bytes(round(value * headroom) for value in mixed)
+
+
+def read_background(path, output, sample_rate):
+    if path.suffix == ".wav":
+        rate, pcm = read_pcm(path)
+        if rate == sample_rate:
+            return pcm
+    subprocess.run(
+        ["afconvert", "-f", "WAVE", "-d", f"LEI16@{sample_rate}",
+         "-c", "1", str(path), str(output)],
+        check=True,
+    )
+    _, pcm = read_pcm(output)
+    return pcm
 
 
 def write_audio(clip, sources, cache, output):
@@ -103,16 +141,14 @@ def write_audio(clip, sources, cache, output):
     pcm = (b"\x00\x00" * pause_samples).join(data for _, data in decoded)
 
     if background := clip.get("background"):
-        name = background["source"]
-        ambient = source_file(name, sources[name], cache)
-        decoded_path = output.with_name("background.wav")
-        subprocess.run(
-            ["afconvert", "-f", "WAVE", "-d", f"LEI16@{sample_rate}",
-             "-c", "1", str(ambient), str(decoded_path)],
-            check=True,
-        )
-        _, noise = read_pcm(decoded_path)
-        pcm = mix_background(pcm, noise, background["snr_db"])
+        if background.get("music"):
+            noise = music_bed(len(pcm) // 2, sample_rate)
+        else:
+            name = background["source"]
+            ambient = source_file(name, sources[name], cache)
+            noise = read_background(ambient, output.with_name("background.wav"), sample_rate)
+        delay_samples = round(background.get("offset_ms", 0) * sample_rate / 1000)
+        pcm = mix_background(pcm, b"\x00\x00" * delay_samples + noise, background["snr_db"])
 
     with wave.open(str(output), "wb") as target:
         target.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))

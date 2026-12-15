@@ -179,13 +179,23 @@ macOS voices installed.
 ## Real multilingual speech
 
 The optional corpus uses human recordings to exercise Welsh accents,
-Welsh–English switches and Japanese recognition with and without street noise.
+Welsh–English switches and Japanese recognition.
 It downloads six small upstream recordings totaling about 1.7 MB, verifies
 their SHA-256 digests, and keeps audio outside the checkout. The
 [source manifest](quality-corpus.json) lists licenses, credits, and edits.
-The street-noise variant uses macOS `afconvert` and mixes the same Japanese
-speech with Berlin traffic at +10 dB SNR, measured across the clip. The mix
-retains the CC BY-SA 4.0 terms of the traffic recording if redistributed.
+
+The three stress variants keep the clean primary transcript as the reference.
+The ratios compare primary speech with the added signal across the full clip.
+
+| Variant | Added signal |
+| --- | --- |
+| `welsh-english-overlap` | CC0 North-West Welsh recording starting 650 ms into the primary clip, at a +6 dB speech-to-interference ratio |
+| `japanese-audiobook-music` | Locally generated arpeggio at +10 dB SNR |
+| `japanese-audiobook-street` | Berlin traffic at +10 dB SNR, decoded with macOS `afconvert` |
+
+The overlapping speech and music variants reuse the clean speech recordings.
+The street mix retains the CC BY-SA 4.0 terms of the traffic recording if
+redistributed.
 
 ```bash
 python3 tests/fetch-quality-fixtures.py --out /tmp/marswind-quality
