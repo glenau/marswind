@@ -5,11 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time. Please check the open issues first - and if
-        the problem is bad recognition or bad translation, read
-        [tests/README.md](../blob/main/tests/README.md) first: the accuracy this
-        pipeline reaches, and how much it varies run to run, is measured and
-        known.
+        Check the open issues first. For recognition and translation results, see
+        [the performance measurements](https://github.com/glenau/marswind/blob/main/docs/PERFORMANCE.md).
 
   - type: textarea
     id: what
@@ -34,7 +31,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Settings → About, at the bottom. Or the commit you built.
+      description: Find the version in Settings → About or provide the commit you built.
       placeholder: "0.2.1"
     validations:
       required: true
@@ -51,7 +48,7 @@ body:
     id: models
     attributes:
       label: Models in use
-      description: Settings → Speech recognition and Translation.
+      description: See the recognition and translation model selections in Settings → General.
       placeholder: "large-v3-turbo-q5_0 + qwen3-4b-instruct-q4"
 
   - type: dropdown

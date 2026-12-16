@@ -9,10 +9,9 @@ Closes #
 ## What I measured
 
 <!--
-Anything touching capture, recognition or translation: run tests/run-pipeline.sh
-before and after and paste both. A single run on this corpus varies by twenty
-points of word error rate, so one number on its own proves nothing - see
-tests/README.md.
+For changes to capture, recognition or translation, run
+tests/run-pipeline.sh --runs 3 before and after under the same conditions.
+See tests/README.md for the metrics and how to compare them.
 
 "Nothing, this does not touch the pipeline" is a perfectly good answer.
 -->

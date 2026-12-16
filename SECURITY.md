@@ -2,12 +2,8 @@
 
 ## Supported versions
 
-Marswind is pre-1.0. Only the latest release, and `main`, get fixes.
-
-| Version | Supported |
-|---|---|
-| 0.2.x | ✅ |
-| older | ❌ |
+Marswind provides fixes for the
+[latest release](https://github.com/glenau/marswind/releases/latest) and `main`.
 
 ## Reporting a vulnerability
 
@@ -55,23 +51,14 @@ The parts of the attack surface this project actually owns:
 - Anything requiring an attacker who already has code execution as your user.
 - The absence of Apple notarization. It is known and documented in the README.
 - Missing hardening flags with no demonstrated impact.
-- `npm audit` advisories against SvelteKit's server-side request handling - the
-  `cookie` one, at the time of writing. The frontend is `adapter-static` with
-  `ssr = false`: there is no server, no request, and no code path that reaches
-  them. Say so if you find one that is actually reachable; that is a different
-  report and a welcome one.
+- Advisories limited to unreachable SvelteKit server-side request handling.
+  The frontend uses `adapter-static` with `ssr = false`.
 
 ## What the app does with your data
 
-Stated here because it is the answer to most security questions about it:
+Captured audio stays in memory during normal use. Model downloads and
+update checks or downloads are initiated by the user. Marswind has no
+telemetry, analytics, crash reporting or account.
 
-- Audio is captured, resampled and recognized **in memory**. It is not written
-  to disk and not sent anywhere.
-- The app makes two kinds of network request and both begin with a button:
-  downloading a model from Hugging Face, and asking GitHub whether there is a
-  newer release. Neither happens on a timer or at launch, and between them the
-  process is silent.
-- There is no telemetry, no analytics, no crash reporting and no account.
-- Transcripts are written to your app data directory, and only there, so that
-  the History view has something to show. Delete them from inside the app or
-  from the folder.
+Session transcripts and exports are stored in the app data directory.
+You can delete transcripts from History.

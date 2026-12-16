@@ -1,66 +1,48 @@
 # Releasing
 
-Cutting a release is a `.dmg` and a GitHub release page. There is no CI to do
-any of it - the build compiles whisper.cpp and llama.cpp from source and the
-pipeline harness plays audio through the system output, so every step below runs
-on a Mac somebody is sitting at.
+Marswind publishes a macOS disk image and a SHA-256 file for each architecture
+on GitHub Releases. Build and verify the assets locally on macOS.
 
 ## Version numbers
 
-The version is written in four files, and they have to agree:
+Update the version in the four manifests.
 
-| File | What reads it |
+| File | Used by |
 |---|---|
-| `src-tauri/tauri.conf.json` | the bundle and the disk image name |
-| `package.json` | npm |
-| `src-tauri/Cargo.toml` | the crate |
-| `translator/Cargo.toml` | the worker crate |
+| `src-tauri/tauri.conf.json` | App bundle and disk image |
+| `package.json` | Frontend package |
+| `src-tauri/Cargo.toml` | App crate |
+| `translator/Cargo.toml` | Translation worker crate |
 
-Keep the app version in sync in `package-lock.json` and both Cargo
-lockfiles. Update the version badges in the main and translated READMEs and the
-supported-versions table in `SECURITY.md`. The About panel reads the version
-from the running bundle.
-
-The build number beside it is the commit count, stamped into `Info.plist` by
-`scripts/stamp-build.sh` on every bundled build. Nothing to bump.
-
-```bash
-grep -rn '"version"\|^version' package.json src-tauri/tauri.conf.json \
-  src-tauri/Cargo.toml translator/Cargo.toml
-```
+Sync `package-lock.json` and both Cargo lockfiles. Update the version badges
+in the main and translated READMEs. The About panel reads the bundle version.
+The build script stamps the Git commit count into `Info.plist`.
 
 ## Before building
 
+Run the [local checks](../CONTRIBUTING.md#checks). If dependencies changed,
+regenerate and review `THIRD-PARTY-NOTICES.md` before bundling.
+
 ```bash
 npm ci
-npm run licenses          # THIRD-PARTY-NOTICES.md, if a dependency moved
 npm run check
-npm run build:sidecar     # cargo will not build src-tauri without it
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo fmt --manifest-path translator/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+npm run build:sidecar
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path translator/Cargo.toml
 ```
 
-`npm run licenses` should leave the file unchanged unless a dependency actually
-moved. It is generated from the lockfiles and reproducible across installs, so a
-diff here means something in the graph changed and the notices shipped inside the
-app were about to be wrong.
-
-Then the pipeline, because unit tests cannot tell you that the app still hears
-anything:
+Build and launch the signed debug app. Quit the window before running the
+[harness](../tests/README.md) so a second copy does not compete for audio
+capture and GPU time.
 
 ```bash
 npm run dev:macos
-# Quit the app window before running the harness.
+# Quit Marswind before running the checks below.
 tests/run-capture.sh
 tests/run-pipeline.sh --runs 3
 ```
 
-Read the transcripts, not only the scores. A single run varies by around twenty
-points of word error rate, and nothing else may be on the GPU while it runs -
-[tests/README.md](../tests/README.md) explains both.
+Review the transcripts and per-clip scores.
 
 ## Building the image
 
@@ -68,23 +50,20 @@ points of word error rate, and nothing else may be on the GPU while it runs -
 npm run build:dmg
 ```
 
-Produces `src-tauri/target/Marswind-<version>-<arch>.dmg`, around 13 MB. The
-image and its checksum go under `CARGO_TARGET_DIR` when you set it. The
-script builds the worker, builds the release bundle, stamps the build number,
-ad-hoc signs the app **before** packing it, and lays the image out with
-`hdiutil`. The order is the point: what a user copies out of the image is the
-app, so the app is what has to be signed.
-
-The release script builds for the host architecture and names the image from
-`uname -m`. Apple Silicon produces `arm64` and Intel produces `x86_64`.
+The script builds the worker and app, stamps the build number, ad-hoc
+signs and verifies the bundle, then packages it with `hdiutil`. The output is
+`src-tauri/target/Marswind-<version>-<arch>.dmg` and a matching
+`.dmg.sha256`. If set, `CARGO_TARGET_DIR` is the output directory. A native
+build produces `arm64` on Apple Silicon or `x86_64` on Intel.
 
 ### Intel cross-build on Apple Silicon
 
-Use an ARM-host Cargo and compiler with the `x86_64-apple-darwin` standard
-library from the same Rust release. Build both binaries for the explicit
-target, using the target triple in the sidecar's filename.
+Use the `x86_64-apple-darwin` Rust standard library for the active toolchain.
+Build both binaries with that target. The sidecar filename must include
+the target triple.
 
 ```bash
+rustup target add x86_64-apple-darwin
 target=x86_64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=14.4
 export CARGO_TARGET_DIR="$(mktemp -d)"
@@ -101,43 +80,42 @@ codesign --verify --deep --strict --verbose=2 "$app"
 file "$app"/Contents/MacOS/*
 ```
 
-For the disk image, stage the signed app and an `Applications` symlink,
-then use the `hdiutil create` and SHA-256 steps from the release script.
-Xcode 27 ships ARM-host tools. Use Xcode 26 or earlier when building on a
-physical Intel Mac. [Apple Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes) · [Tauri sidecars](https://v2.tauri.app/develop/sidecar/)
+From the same shell, package the signed bundle and digest.
 
-On the M4 Pro, both the ARM and Intel DMGs passed image checksum and strict
-bundle-signature verification. The Intel build launched through Rosetta
-and enumerated Core Audio sources. Use a physical Intel Mac to verify capture
-permission, audio capture and Metal performance. Record the scope of Intel
-validation in the release notes.
+```bash
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+image="Marswind-$version-x86_64.dmg"
+stage=$(mktemp -d)
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+hdiutil create -volname "Marswind $version" -srcfolder "$stage" \
+  -fs HFS+ -format UDZO "$CARGO_TARGET_DIR/$image"
+(cd "$CARGO_TARGET_DIR" && shasum -a 256 "$image" > "$image.sha256")
+```
+
+Rosetta can verify launch and source enumeration on Apple Silicon. Verify
+audio permissions, capture and inference performance on a physical Intel Mac.
 
 ## Checking the image
 
-The build machine is the one computer where a signing problem cannot show
-itself, so check it somewhere else - a second Mac, or at least a second account.
+For each architecture, open Terminal in the asset directory. Run
+`shasum -c` with the matching `.dmg.sha256` filename. Mount the image and
+run `codesign --verify --deep --strict` with the path to the mounted
+`Marswind.app`. Use a separate Mac or account to test first launch.
 
-1. Mount the `.dmg`, drag Marswind to Applications.
-2. Open it. **macOS should refuse**, because the image is not notarized. That is
-   expected and documented; confirm the way through works - System Settings →
-   Privacy & Security → **Open Anyway**, on the macOS version you are testing.
-   Right-click → Open was the way through until macOS 15 removed it, so the
-   instructions have to be checked against the newest macOS rather than the one
-   you remember.
-3. Say yes to the Audio Recording prompt.
-4. Install a recognition model and a translation model from Settings.
-5. Play a sample clip from Settings and watch subtitles and a translation
-   appear.
-6. Settings → About → **Third-party licenses** opens.
-7. Quit while it is still listening. It should exit cleanly and the session
-   should be in History afterwards.
+1. Mount the image, drag Marswind to Applications and open it. If Gatekeeper
+   blocks launch, use **System Settings → Privacy & Security → Open Anyway**.
+   Release bundles are ad-hoc signed and are distributed without notarization.
+2. Install a recognition model and a translator in **Settings → Models**.
+   Verify that Silero installs with the recognition model.
+3. Press **Start listening**, grant system audio recording permission and
+   play a sample clip from **Settings → General**. Confirm that the original
+   captions and their translation appear.
+4. Open **Settings → About → Third-party licenses**.
+5. Quit while listening, reopen and confirm the transcript appears in History.
 
-Step 2 is the one people file issues about. Step 7 is the one that used to
-crash.
-
-For an isolated model download smoke test, point the signed app at an empty
-directory. This cancels an active download, checks partial-file cleanup, and
-verifies a second download against the catalog checksum.
+To verify download cancellation and retry, run the signed app with an
+isolated model directory.
 
 ```bash
 app=/path/to/Marswind.app/Contents/MacOS/marswind
@@ -148,39 +126,25 @@ Look for `SELFTEST cancelled tiny` and `SELFTEST PASS installed`.
 
 ## Publishing
 
+Put the two images and their two SHA-256 files in one directory and set
+`release_dir` to that path. Use the version from the checked-out manifest.
+
 ```bash
-git tag -a v0.2.1 -m "v0.2.1"
-git push origin v0.2.1
-gh release create v0.2.1 \
-  src-tauri/target/Marswind-0.2.1-arm64.dmg \
-  src-tauri/target/Marswind-0.2.1-arm64.dmg.sha256 \
-  src-tauri/target/Marswind-0.2.1-x86_64.dmg \
-  src-tauri/target/Marswind-0.2.1-x86_64.dmg.sha256 \
-  --title "Marswind 0.2.1" \
+release_dir=/path/to/release-assets
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+tag="v$version"
+git tag -a "$tag" -m "$tag"
+git push origin "$tag"
+gh release create "$tag" \
+  "$release_dir/Marswind-$version-arm64.dmg" \
+  "$release_dir/Marswind-$version-arm64.dmg.sha256" \
+  "$release_dir/Marswind-$version-x86_64.dmg" \
+  "$release_dir/Marswind-$version-x86_64.dmg.sha256" \
+  --title "Marswind $version" \
   --notes-file notes.md
 ```
 
-**Both files, every time.** The in-app update check refuses a release whose
-image has no `.sha256` beside it, because a download it cannot verify is one it
-should not save. Leave the digest off and everyone on the previous version is
-told there is nothing new.
-
-The release notes should carry, every time:
-
-- **what changed**, in the language a user would use;
-- **the requirement**: macOS 14.4 or newer, Apple Silicon or Intel;
-- **the Gatekeeper step**, spelled out rather than linked. Somebody who has just
-  downloaded a `.dmg` and been told it is damaged does not go looking for a
-  README;
-- **which architecture** the image was built for;
-- **that models are downloaded on first run**, around 3 GB, and that the app is
-  a window with nothing to say until they are.
-
-## Not notarized
-
-Every release carries the Gatekeeper caveat because there is no paid Apple
-Developer ID certificate behind this project. If one is ever added, the change
-is `codesign` with the identity instead of `-`, then `xcrun notarytool submit`
-and `xcrun stapler staple` in `scripts/build-dmg.sh` - and the reward is that
-the Audio Recording permission survives a rebuild, since the permission record
-is keyed to the signing identity. Ad-hoc signing gives every build a new one.
+The in-app updater requires the checksum named after the image with
+`.sha256` appended. In the release notes, describe the user-facing changes,
+the macOS 14.4 minimum, how to choose the right architecture, the Gatekeeper
+step and the first-run model download.

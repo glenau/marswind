@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Platform: macOS 14.4+](https://img.shields.io/badge/platform-macOS%2014.4%2B-lightgrey.svg)](#지원-플랫폼)
-[![Version](https://img.shields.io/badge/version-0.2.1-brightgreen.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.2.1-brightgreen.svg)](https://github.com/glenau/marswind/releases/latest)
 
 [English](../../README.md) ·
 [Русский](README.ru.md) ·
@@ -28,260 +28,136 @@
 
 </div>
 
-Marswind는 컴퓨터에서 재생 중인 소리 - YouTube 영상, Google Meet·Teams·Zoom 통화,
-로컬 비디오 파일 - 를 듣고 음성을 인식해, 말하는 도중에 원하는 언어로 번역합니다.
+Marswind는 컴퓨터에서 재생되는 음성을 인식해 자막과 번역을 실시간으로 표시합니다.
+시스템 전체의 소리를 듣거나, 동영상이나 통화가 재생되는 브라우저처럼 특정 앱을
+선택할 수 있습니다. macOS에서는 Core Audio로 소리를 캡처합니다.
 
-API 키도, 계정도, 인터넷도 필요 없습니다. 모델은 한 번만 내려받아 이후에는 로컬에서
-실행되며, 오디오는 메모리에만 머물러 디스크에 기록되거나 외부로 전송되지 않습니다.
+모델을 내려받은 뒤에는 음성 인식과 번역이 기기에서 실행됩니다.
 
-## 무엇을 하나
+## 주요 기능
 
-- **시스템 오디오를 캡처**합니다. 가상 오디오 드라이버가 필요 없으며, 컴퓨터가 내는
-  모든 소리 또는 브라우저 같은 단일 앱만 골라서 들을 수 있습니다
-- **음성을 인식**합니다. GPU에서 whisper.cpp로 동작하며, 자막은 읽는 사람 눈앞에서
-  고쳐 쓰이는 대신 말이 이어지는 대로 늘어납니다
-- **말하는 도중에 번역**합니다. 단어는 문장이 끝나기를 기다리지 않고 확정되는 즉시
-  번역기로 넘어가며, 번역문도 한 단어씩 도착합니다
-- **모델을 앱 안에서 관리**합니다. 인식 모델 6종과 번역 모델 3종을 진행률 표시와
-  SHA-256 검증과 함께 내려받으며, 모두 MIT 또는 Apache-2.0입니다
-- **모든 세션을 기록**합니다. 나중에 살펴볼 수 있고 텍스트, 자막(`.srt`), 또는 타이밍
-  정보가 담긴 JSON으로 내보낼 수 있습니다
-- **예제 음성 클립을 포함**하고 있어 영상을 찾지 않고도 시험해 볼 수 있습니다
-- **13개 언어를 지원**합니다. 번역 대상과 같은 언어들이며, 라이트/다크 테마와 글자만이
-  아니라 인터페이스 전체를 확대·축소하는 글자 크기 설정을 제공합니다
+- 말이 이어지는 대로 자막을 추가하고, 확정된 내용의 번역을 순차적으로 표시합니다.
+- 모델을 내려받을 때 SHA-256을 검증합니다. 카탈로그에는 음성 인식 모델 6개, 번역 모델 4개, 음성 구간을 감지하는 Silero가 있습니다.
+- 받아쓰기 결과를 「기록」에 저장하고 텍스트, 자막(`.srt`), 타임스탬프가 포함된 JSON으로 내보낼 수 있습니다.
+- 예제 오디오 4개, 밝은 테마와 어두운 테마, 화면 배율 설정을 제공합니다.
 
 ### 언어
 
-영어, 러시아어, 독일어, 스페인어, 프랑스어, 이탈리아어, 포르투갈어, 폴란드어,
-터키어, 우크라이나어, 중국어, 일본어, 한국어 - 번역 대상 언어로도, 창 자체의 언어로도
-쓸 수 있습니다. 말하는 언어는 기본적으로 오디오에서 자동 판별하며, 인식 범위는
-whisper가 지원하는 전부입니다.
+인터페이스와 번역은 영어, 러시아어, 독일어, 스페인어, 프랑스어, 이탈리아어, 포르투갈어,
+폴란드어, 튀르키예어, 우크라이나어, 중국어, 일본어, 한국어 등 13개 언어를 지원합니다.
+처음 실행하면 시스템 설정에 따라 인터페이스와 번역 대상 언어를 선택합니다. 일치하는
+언어가 없으면 영어를 사용합니다. 발화 언어는 기본적으로 자동 감지하며, Whisper에서
+지원하는 모든 언어를 인식할 수 있습니다.
 
 ## 작동 방식
 
 ```
-시스템 오디오  →  16 kHz 모노로 리샘플링  →  음성 구간 검출(Silero)
-              →  음성 인식(whisper.cpp)
-              →  번역(llama.cpp, 별도 프로세스)
-              →  전사: 왼쪽에 원문, 그 옆에 번역
+시스템 오디오 → 16 kHz 모노 → 음성 구간 감지(Silero)
+              → 음성 인식(whisper.cpp) → 번역(llama.cpp) → 자막
 ```
 
-인터페이스 아래쪽은 모두 Rust로 작성되어 전용 스레드에서 돌아가며, 번역은 별도의
-실행 파일에 있습니다. whisper.cpp와 llama.cpp가 한 프로세스를 공유할 수 없기
-때문입니다. 설계와 그 근거는 [docs/ARCHITECTURE.md](../ARCHITECTURE.md)에 있습니다.
-
-Apple Silicon에서 기본 모델로, [tests/](../../tests/README.md)의 합성 음성 코퍼스를
-대상으로 측정했습니다 - 클립마다 세 번 실행한 중앙값입니다. 첫 자막은 클립 시작 후
-약 6초, 이후로는 2~3초마다 새 자막이 나오며, 단어 오류율은 또렷한 낭독에서 4%, 고유
-명사와 숫자가 이어지는 클립에서 23%였습니다. 인식은 결정적이지 않고 한 번의 실행이
-스무 포인트가량 흔들리므로 이것은 결과가 아니라 중앙값입니다. 숫자를 얻는 방법은 테스트
-장치 옆에 적어 두었습니다.
+번역은 별도 프로세스에서 실행됩니다. 모델을 불러오는 동안 오디오를 메모리에
+임시 저장해 두었다가 음성 인식이 시작된 뒤 처리합니다. Whisper는 언어 자동 감지에
+사용한 인코더 출력을 재사용할 수 있습니다. Apple Silicon용 표준 빌드에서 Large v3 Turbo
+모델은 영어 음성에 더 짧은 컨텍스트를 사용합니다. Apple Silicon에서 오디오 창이
+길어지면 Silero는 앞부분의 오디오가 같을 때 기존 상태를 재사용합니다.
+[아키텍처](../ARCHITECTURE.md) · [성능 측정](../PERFORMANCE.md)
 
 ## 지원 플랫폼
 
-| 플랫폼 | 상태 |
-|---|---|
-| **macOS 14.4+** | 지원 - Core Audio process taps, Metal |
-| **Windows** | 개발 중 - WASAPI loopback |
-| **Linux** | 개발 중 - PipeWire |
-
-앱은 지금도 Windows와 Linux에서 빌드되고 실행되지만, 그곳에서는 오디오 캡처가 사용
-불가로 보고됩니다. 즉 들을 것이 없는 창입니다. 캡처 위의 모든 계층은 이미 플랫폼과
-무관하게 동작합니다.
-
-BlackHole 같은 가상 오디오 드라이버는 **어느 플랫폼에서도 필요하지 않습니다**. 캡처는
-운영체제의 네이티브 API를 통합니다.
+Apple Silicon과 Intel Mac에서 macOS 14.4 이상이면 시스템 오디오를 캡처할 수 있습니다.
+Windows와 Linux에서는 아직 오디오 캡처를 지원하지 않습니다.
 
 ## 요구 사항
 
 | | |
 |---|---|
-| macOS | 14.4 이상, Apple Silicon 또는 Intel |
-| 메모리 | 인식만 8 GB, 번역까지 16 GB |
-| 디스크 | 선택한 모델에 따라 0.1-6.5 GB |
-| 빌드에 필요 | [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20+, cmake (`brew install cmake`) |
+| 메모리 | 음성 인식만 사용하는 경우 8 GB, 번역도 사용하는 경우 16 GB 권장 |
+| 디스크 공간 | 음성 인식 모델 1개, Silero, 선택 사항인 번역 모델 1개에 약 80 MB~6.7 GB |
 
 ## 설치
 
 ### 내려받기
 
-[최신 릴리스](https://github.com/glenau/marswind/releases/latest)에 `.dmg`가
-있습니다. 열어서 Marswind를 응용 프로그램으로 끌어다 놓으면 끝이며, 약 13 MB입니다.
-모델은 나중에, 고른 것만 내려받습니다.
+[최신 릴리스](https://github.com/glenau/marswind/releases/latest)에서 Apple Silicon
+Mac은 `arm64.dmg`, Intel Mac은 `x86_64.dmg`로 끝나는 파일을 내려받으세요.
+디스크 이미지를 열고 Marswind를 「응용 프로그램」 폴더로 드래그하세요.
 
-**macOS는 처음에는 열기를 거부합니다.** 이미지에는 서명이 있지만 공증은 받지
-않았습니다. 이 프로젝트에는 유료 Developer ID 인증서가 없고, Gatekeeper는 인증서가
-없는 것을 모두 신원 미상으로 취급합니다. 통과하는 방법:
+앱에는 ad hoc 서명이 적용되어 있습니다. Gatekeeper가 첫 실행을 차단하면 다운로드한
+파일의 체크섬을 확인하세요. 그런 다음 **시스템 설정 → 개인정보 보호 및 보안**의
+**보안** 항목에서 Marswind에 대해 **그래도 열기**를 선택하고 확인하세요.
 
-1. 앱을 열어 차단되도록 둡니다. **Done**을 누르세요. "Move to Bin"이 아닙니다.
-2. **시스템 설정 → 개인정보 보호 및 보안**에서 아래 **보안** 항목까지 스크롤합니다.
-   Marswind가 차단되었다는 줄과 그 옆에 **그래도 열기** 버튼이 있습니다.
-3. 그것을 누르고 Touch ID나 암호로 인증한 뒤 한 번 더 확인합니다.
+### 소스에서 빌드
 
-macOS는 한 번만 묻고 기억합니다. 이 버튼은 차단된 실행 뒤에만 나타나고 한 시간쯤
-유지됩니다. 보이지 않으면 앱을 다시 열어 보세요.
-
-앱을 오른쪽 클릭해 열기를 고르는 것은 예전 지름길이고 macOS 14에서는 아직
-동작합니다. macOS 15에서 없어졌으므로 어디서나 통하는 길은 설정을 거치는 쪽입니다.
-
-### 또는 직접 빌드하기
+Xcode 명령줄 도구(`xcode-select --install`), 안정 버전의 [Rust](https://rustup.rs),
+npm이 포함된 [Node.js](https://nodejs.org) 20 이상, [CMake](https://cmake.org)를
+설치하세요.
 
 ```bash
 git clone https://github.com/glenau/marswind.git
 cd marswind
-npm install
-npm run install:macos
+bash scripts/install-macos.sh
 ```
 
-번역 워커와 릴리스 번들을 빌드하고 ad-hoc 서명한 뒤 `/Applications/Marswind.app`으로
-복사합니다. 첫 빌드는 몇 분 걸립니다 - whisper.cpp와 llama.cpp를 소스에서 컴파일하기
-때문입니다.그 밖에 필요한 것은 없습니다. 받아 올 서브모듈도, 손으로 설치할
-라이브러리도, 미리 내려받을 모델도 없습니다.
+스크립트는 잠금 파일에 지정된 버전의 의존성을 설치하고 앱과 번역 구성 요소를 빌드하고
+서명한 뒤, 앱을 `/Applications/Marswind.app`에 복사합니다. 현재 사용자 전용으로
+설치하려면 `bash scripts/install-macos.sh "$HOME/Applications"`를 실행하세요.
 
 ### 첫 실행
 
-1. `open /Applications/Marswind.app`
-2. macOS가 **오디오 녹음** 권한을 요청합니다. 허용하세요 - 없으면 앱이 아무것도 듣지
-   못합니다. 거부했다면 시스템 설정 → 개인정보 보호 및 보안 → 오디오 녹음에서 다시
-   허용할 수 있습니다.
-3. **설정**을 열고 인식 모델과 번역 모델을 하나씩 내려받습니다. 16 GB 이상이면
-   `Large v3 Turbo (compressed)`와 `Qwen3 4B Instruct`가 기본값이고, `Small`과
-   `Qwen3 1.7B`는 8 GB에 들어갑니다. 합쳐서 약 3 GB이며, 모두 공개된 체크섬과
-   대조해 확인합니다. 각 줄에는 해당 가중치의 라이선스가 표시됩니다 -
-   [docs/MODELS.md](../MODELS.md)를 보세요.
-4. **듣기 시작**을 누르고 말소리가 있는 것을 재생하세요. 영상을 찾기 번거롭다면
-   설정에 샘플 클립 네 개가 들어 있습니다.
-
-직접 빌드한 사본에 대해 알아둘 두 가지:
-
-- **ad-hoc 서명입니다.** 같은 빌드에서는 서명이 유지되므로 오디오 권한도 남아 있지만,
-  다시 빌드하면 새로운 identity가 되어 macOS가 다시 묻습니다. 이를 끝내는 것은
-  Developer ID 인증서이며 아직 없습니다.
-- **실행 중에는 앱을 옮기지 마세요.** 업데이트하려면 `npm run install:macos`를 다시
-  실행하면 됩니다. `/Applications/Marswind.app`을 제자리에서 교체합니다.
+1. Marswind를 열고 **설정 → 모델**에서 음성 인식 모델을 설치하세요. Silero가 함께 설치됩니다. 번역을 사용하려면 번역 모델도 설치하세요.
+2. 메모리가 16 GB 이상인 Mac에는 `Large v3 Turbo (compressed)`와 `Qwen3 4B Instruct`(합계 약 3.1 GB), 8 GB 이상 16 GB 미만인 Mac에는 `Small`과 `Qwen3 1.7B`(합계 약 1.8 GB)를 권장합니다.
+3. **자동 선택**은 권장 모델이 설치되어 있으면 해당 모델을 사용합니다. 권장 모델이 없으면 목록에서 같은 유형의 설치된 모델 중 첫 번째를 사용합니다. **설정 → 일반**에서 경량 번역 모델 Hy-MT3 1.8B 등 설치된 모델을 직접 선택할 수 있습니다. 번역 모델이 없으면 원문 자막이 표시됩니다. [모델과 라이선스](../MODELS.md)
+4. **듣기 시작**을 누르고 macOS에서 요청하면 시스템 오디오 녹음을 허용하세요. 그런 다음 음성이 포함된 파일이나 설정에 있는 예제 오디오를 재생하세요. [오디오 녹음 권한](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac)
 
 ### 업데이트
 
-**설정 → 정보 → 업데이트 확인.** 더 새로운 릴리스가 있는지 GitHub에 묻고, 있으면
-이미지를 「다운로드」에 내려받아 옆에 공개된 체크섬과 대조한 뒤 Finder에서 보여 줍니다.
-설치는 처음과 같은 끌어다 놓기입니다.
+**설정 → 정보 → 업데이트 확인**을 선택하세요. 새 버전이 있으면 **내려받기**를 누르세요.
+앱은 Mac의 아키텍처에 맞는 디스크 이미지를 「다운로드」에 저장하고 SHA-256을
+확인한 뒤 Finder에 표시합니다. 이미지를 열고 「응용 프로그램」의 앱을 교체하세요.
 
-스스로 확인하는 일은 없습니다. 타이머도, 실행 시 확인도 없습니다. 버튼을 누르지 않은
-네트워크 요청은 하지 않기 때문입니다.
-
-직접 빌드한 복사본은 설치한 방식 그대로 갱신합니다. `npm run install:macos`를 다시
-실행하세요.
-
-### 디스크 이미지 만들기
-
-```bash
-npm run build:dmg
-```
-
-릴리스 번들을 빌드하고 서명한 뒤
-`src-tauri/target/Marswind-<버전>-<아키텍처>.dmg`로 묶습니다 - 릴리스에 첨부되는
-것과 같은 이미지이며, 위와 같은 Gatekeeper 주의사항이 그대로 적용됩니다. 그 주변
-절차는 [docs/RELEASING.md](../RELEASING.md)에 있습니다.
+소스에서 빌드한 앱을 업데이트하려면 앱을 종료하고 로컬 저장소를 갱신한 뒤, 같은 위치에
+설치되도록 설치 스크립트를 다시 실행하세요. 다시 빌드하고 나면 macOS에서 시스템 오디오
+녹음 권한을 다시 요청할 수 있습니다.
 
 ## 개발
 
-`tauri dev`는 `Info.plist`도 서명도 없는 맨 실행 파일을 만들고, 그 형태에서는 Core
-Audio process tap이 동작하지 않습니다. 대신 디버그 번들을 빌드·서명·실행하는 다음
-명령을 쓰세요:
-
 ```bash
 npm run dev:macos
+npm run check
+npm run build:dmg
 ```
 
-| 명령 | 하는 일 |
-|---|---|
-| `npm run dev:macos` | 디버그 번들 빌드·서명·실행 |
-| `npm run install:macos` | 릴리스 번들 빌드 및 설치 |
-| `npm run check` | Svelte 및 TypeScript 타입 검사 |
-| `npm run build:dmg` | 남에게 건넬 서명된 `.dmg` |
-| `npm run build:sidecar` | 번역 워커만 빌드 |
-| `npm run build:icons` | `scripts/make-icon.py`로 아이콘 다시 그리기 |
-| `npm run build:social` | GitHub가 링크에 보여 주는 미리보기 카드를 다시 그리기 |
-| `npm run licenses` | 잠금 파일에서 `THIRD-PARTY-NOTICES.md` 다시 생성 |
-
-CI는 없습니다. whisper.cpp와 llama.cpp를 소스에서 컴파일하고, 테스트 도구가 시스템
-출력으로 오디오를 재생하기 때문에 모든 검사는 로컬 명령입니다. 목록은
-[CONTRIBUTING.md](../../CONTRIBUTING.md)에 있습니다.
+`dev:macos`는 디버그 앱을 빌드, 서명, 실행합니다. `check`는 Svelte와 TypeScript를
+검사합니다. `build:dmg`는 서명된 앱의 디스크 이미지와 체크섬 파일을 Cargo 빌드 디렉터리
+(기본값은 `src-tauri/target`)에 만듭니다.
+[개발 및 빌드](../../CONTRIBUTING.md) · [릴리스 절차](../RELEASING.md) · [Apple Silicon에서 Core ML 인코더 지원 빌드](../MODELS.md#optional-core-ml-encoder-on-apple-silicon)
 
 ## 테스트
 
-유닛 테스트는 순수 로직을 다룹니다. [tests/](../../tests/README.md)의 스크립트는 시스템
-출력으로 오디오를 재생하고 실제 파이프라인에서 나온 결과를 채점합니다 - 인식, 번역,
-지연을 함께 봅니다.
+저장소를 막 복제했다면 번역 구성 요소를 먼저 빌드한 뒤 Rust 테스트를 실행하세요.
 
 ```bash
 npm run build:sidecar
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path translator/Cargo.toml
 ```
 
-첫 줄은 한 번만 필요하고, 이후로는 `cargo clean` 뒤에만 필요합니다. Tauri는 번역
-워커를 사이드카로 묶기 때문에, 그 바이너리가 없으면 빌드 스크립트가 `src-tauri` 빌드
-자체를 거부합니다. 새로 클론한 상태에서 `cargo test`만 실행하면
-`resource path 'binaries/marswind-translator-…' doesn't exist`에서 멈춥니다.
-`npm run` 빌드 명령은 이 단계를 대신 해 주지만, `cargo`를 직접 부르면 그렇지 않습니다.
+캡처, 인식, 번역을 검사하는 스크립트에는 서명된 앱과 설치된 모델이 필요합니다.
+테스트 오디오는 시스템 출력으로 재생됩니다. [테스트 명령 및 측정 방법](../../tests/README.md)
 
-파이프라인 스크립트에는 빌드하고 서명한 번들과 설치된 모델이 필요합니다:
+## 개인정보 보호
 
-```bash
-npm run dev:macos
-tests/run-capture.sh
-tests/run-asr.sh
-tests/run-pipeline.sh
-```
-
-이 코퍼스에서 한 번의 실행은 단어 오류율이 20포인트 가까이 흔들리므로, 숫자 하나만으로는
-아무 의미가 없습니다. 여러 실행의 중앙값을 비교하고 점수뿐 아니라 전사 결과도 읽으세요.
-
-## 개인정보
-
-- 오디오는 **메모리에서** 캡처·리샘플링·인식됩니다. 디스크에 기록되거나 어딘가로
-  전송되는 일은 없습니다.
-- 네트워크 트래픽은 버튼을 눌렀을 때만 생깁니다. 모델 내려받기와 업데이트 확인,
-  두 가지뿐이며 타이머나 실행 시 통신은 없습니다.
-- 원격 측정, 분석, 크래시 리포트, 계정 모두 없습니다.
-- 전사 기록은 기록 보기에 보여줄 내용을 위해 앱 데이터 디렉터리에만 저장됩니다. 앱
-  안에서 삭제할 수 있습니다.
+오디오는 메모리에서 처리됩니다. 받아쓰기 결과는 기기에 저장되며 「기록」에서 삭제할
+수 있습니다. 앱은 사용자가 모델을 내려받거나 업데이트를 확인하고 내려받을 때만
+네트워크에 연결합니다. 계정이 필요 없으며 원격 측정 데이터를 수집하지 않습니다.
 
 ## 기여
 
-버그 리포트, 아이디어, 풀 리퀘스트를 환영합니다.
-[CONTRIBUTING.md](../../CONTRIBUTING.md)에 설정, 검사 항목, 커밋 규칙, 리뷰가 보는 점이
-정리되어 있습니다. 큰 작업을 시작하기 전에는 이슈를 먼저 열어 주세요 - 명백해 보이는
-개선 몇 가지는 이미 시도했다가 측정 결과와 함께 되돌렸습니다.
-
-- [행동 강령](../../CODE_OF_CONDUCT.md)
-- [보안 정책](../../SECURITY.md) - 취약점은 이슈가 아니라 비공개로 신고해 주세요
-
-## 사용 기술
-
-| | | |
-|---|---|---|
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 음성 인식, 그리고 함께 들어 있는 Silero VAD 구현 |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | 번역, 별도 프로세스에서 |
-| [ggml](https://github.com/ggml-org/ggml) | MIT | 둘 아래에 있는 텐서 라이브러리와 Metal 백엔드 |
-| [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) | Unlicense | whisper.cpp의 Rust 바인딩 |
-| [llama-cpp-2](https://github.com/utilityai/llama-cpp-rs) | MIT / Apache-2.0 | llama.cpp의 Rust 바인딩 |
-| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | 구절 경계를 찾는 모델 |
-| [Tauri](https://tauri.app) | MIT / Apache-2.0 | 창과 프로세스 경계 |
-| [Svelte](https://svelte.dev) | MIT | 인터페이스 |
-| [rubato](https://github.com/HEnquist/rubato) | MIT | whisper 앞단의 FFT 리샘플러 |
-
-의존성 전체와 각 패키지의 라이선스는
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md)에 있습니다 - 잠금 파일에서
-생성되며, 라이선스 자체와 나란히 앱 안에 함께 담깁니다.
-
-**모델은 여기에 포함되지 않습니다.** 모델은 사용자의 요청에 따라
-[Hugging Face](https://huggingface.co)에서 내려받으며 게시자의 조건을 그대로
-유지합니다. 목록에는 읽지 않고 받아들일 수 있는 조건의 모델만 올립니다. whisper와
-Silero 모델은 MIT, Qwen3는 Apache-2.0입니다. 설정의 각 줄은 내려받기가 시작되기
-전에 라이선스를 알려 줍니다. 자세한 내용은 [docs/MODELS.md](../MODELS.md)에 있습니다.
+[기여 안내](../../CONTRIBUTING.md) · [행동 강령](../../CODE_OF_CONDUCT.md) · [보안 취약점 신고](../../SECURITY.md)
 
 ## 라이선스
 
-MIT - [LICENSE](../../LICENSE)를 보세요. 이는 이 저장소에 대한 것이며 모델에는
-적용되지 않고, 위의 고지는 그것이 가리키는 라이선스를 대신하지 않습니다.
+Marswind의 코드는 [MIT](../../LICENSE) 라이선스를 따릅니다. Whisper와 Silero는 MIT,
+Qwen3와 Hy-MT3는 Apache-2.0입니다. 각 모델을 내려받기 전에 앱에서 라이선스를 확인할 수
+있습니다. [모델 라이선스](../MODELS.md#licenses) · [의존성 라이선스](../../THIRD-PARTY-NOTICES.md)

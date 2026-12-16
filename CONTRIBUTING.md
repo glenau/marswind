@@ -1,17 +1,8 @@
 # Contributing to Marswind
 
-Thanks for looking. This is a small project, so the process is short.
-
-## Before you write code
-
-**Open an issue first** for anything larger than a fix. Not for bureaucracy -
-this app has measured numbers behind most of its design decisions, and quite a
-few obvious improvements have already been tried and reverted.
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) records which ones and why; reading
-the section about the thing you want to change will often save you an afternoon.
-
-Small fixes - a typo, a crash, a wrong string - need no issue. Send the pull
-request.
+Open an issue before starting a substantial change. Small fixes can go
+straight to a pull request. Consult the [architecture](docs/ARCHITECTURE.md)
+and [measurements](docs/PERFORMANCE.md) when changing the pipeline.
 
 ## Setting up
 
@@ -55,56 +46,32 @@ them from **Settings → Models**. [Model storage details](docs/MODELS.md#where-
 
 ## Checks
 
-There is no CI. Everything below runs on your own machine, and running it is
-your job before you open a pull request - nothing on GitHub will do it for you.
+Run checks locally. Build the translation sidecar before Cargo commands
+that build the app, since Tauri validates the bundled sidecar path.
 
 ```bash
 npm run check
-```
-
-Anything that asks cargo to *build* `src-tauri` needs the translation worker to
-exist first. Tauri bundles it as a sidecar, and its build script stops with
-`resource path 'binaries/marswind-translator-…' doesn't exist` when it is
-missing. Build the sidecar on a fresh clone and after changes to the worker:
-
-```bash
 npm run build:sidecar
-```
-
-```bash
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo fmt --manifest-path translator/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path translator/Cargo.toml
 ```
 
-The unit tests cover the pure logic. Anything that touches audio, recognition
-or translation is covered by the scripts in [tests/](tests/README.md), which
-play sound through the system output and check what comes back out of the real
-pipeline. They need models installed and a quiet machine:
+For changes to capture, recognition or translation, compare three runs per
+clip before and after the change. Use the same input, settings and machine,
+and include the scores and transcript observations in the pull request.
+The [test harness](tests/README.md) documents setup, conditions and reporting.
 
 ```bash
 tests/run-capture.sh
 tests/run-asr.sh
-tests/run-pipeline.sh
+tests/run-pipeline.sh --runs 3
 ```
 
-**If you change anything in the recognition or translation path, run
-`tests/run-pipeline.sh` before and after and put both numbers in the pull
-request.** A single run on this corpus varies by twenty points of word error
-rate, so one number on its own says nothing - compare medians across runs, and
-read the transcripts and not only the scores.
-
-If you add, remove or upgrade a dependency, regenerate the notices:
-
-```bash
-npm run licenses
-```
-
-It rewrites `THIRD-PARTY-NOTICES.md` from the lockfiles and prints a warning for
-any package that cannot be taken under a permissive license. That file ships
-inside the `.app`, so a stale one is a distribution missing an attribution
-somebody is owed.
+If dependencies change, run `npm run licenses` to regenerate the notices
+bundled with the app.
 
 ## Commits
 

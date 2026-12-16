@@ -1,72 +1,52 @@
 # Models
 
-Marswind downloads the models you choose. Its
-[`catalog`](../src-tauri/src/models/catalog.rs) lists a publisher URL, size and
-SHA-256 for each of the eleven models. Downloading weights on demand keeps the
-disk image at about 13 MB.
-
-Two rules decide what gets a row.
-
-**Everything offered is open source.** MIT or Apache-2.0, nothing else.
-Marswind is MIT, and a catalog is not the place to hand somebody terms they did
-not go looking for.
-
-**Nothing is English-only.** whisper's `.en` builds are smaller and more
-accurate at their size, and they are still not offered: this is an app for
-watching things in languages you do not speak, and a recognizer that only hears
-English cannot do that.
-
-Neither rule is a limit of the app. Both are enforced by tests in the catalog,
-so a row that breaks one fails the build rather than reaching a user.
+Marswind downloads model weights on demand. The
+[catalog](../src-tauri/src/models/catalog.rs) lists the publisher URL, size,
+SHA-256 and license for each model. All offered recognition models are
+multilingual. The catalog uses MIT and Apache-2.0 licenses.
 
 ## What you need
 
-Captions use a recognition model and Silero voice detection. Translation uses
-one additional model.
+| Purpose | Model | Download size |
+|---|---|---:|
+| Speech recognition | One of six Whisper models | 78 MB–1.6 GB |
+| Voice activity detection | Silero VAD | 885 KB |
+| Translation | One of four translation models, optional | 1.3–5.0 GB |
 
-| | | |
+In **Settings → Models**, installing a recognition model also downloads
+Silero if needed. If the Silero download is interrupted, retry it from its
+own row. You can listen with recognition and Silero alone.
+
+### Automatic selection
+
+**Settings → General** defaults to **Automatic** for recognition and
+translation. Each time listening starts, Marswind uses the recommended model
+if it is installed, otherwise the first installed model of that kind in
+catalog order. A manually selected model takes priority while it is installed.
+The recommendation depends on total memory and is independent of the
+translation target language.
+
+| Total memory | Recognition | Translation |
 |---|---|---|
-| **Recognition** | one of six whisper models | 78 MB - 1.6 GB |
-| **Translation** | one of four translation models | 1.3 - 5.0 GB |
-| **Voice activity** | Silero VAD, installed with recognition | 885 KB |
-
-Choose a recognition model in **Settings → Models**. Marswind downloads
-Silero VAD with it. If that download is interrupted, you can retry it from
-the Silero VAD row.
-
-Defaults are chosen from installed memory, erring small on purpose - a model
-that runs behind real time makes the app useless, where a smaller one merely
-makes it less accurate.
-
-| Memory | Recognition | Translation |
-|---|---|---|
-| 16 GB or more | `Large v3 Turbo (compressed)` | `Qwen3 4B Instruct` |
-| 8 GB | `Small` | `Qwen3 1.7B` |
-| less | `Base` | `Qwen3 1.7B` |
-
-**Automatic** uses the recommended model among installed choices and updates
-as models become available. A manually selected
-model remains the preferred choice. You can return to **Automatic** in
-**Settings → General**.
-
-On first launch, the interface and subtitle target follow the first supported
-system language. Saved language preferences take precedence on later launches.
+| 16 GB or more | Large v3 Turbo (compressed) | Qwen3 4B Instruct |
+| 8 GB to under 16 GB | Small | Qwen3 1.7B |
+| Under 8 GB | Base | Qwen3 1.7B |
 
 ## The catalog
 
 ### Recognition
 
-| Model | Size | Where it fits |
-|---|---|---|
-| `tiny` | 78 MB | Old hardware, or a quick smoke test |
-| `base` | 148 MB | Compromise on machines with little memory |
-| `small` | 488 MB | The practical quality floor |
-| `large-v3-turbo-q5_0` | 574 MB | Best quality per gigabyte; the default above 16 GB |
-| `medium` | 1.5 GB | Strong, and heavier than Turbo for similar results |
-| `large-v3-turbo` | 1.6 GB | Full-precision Turbo weights, wants 8 GB free |
+| Model ID | Size |
+|---|---:|
+| `tiny` | 78 MB |
+| `base` | 148 MB |
+| `small` | 488 MB |
+| `large-v3-turbo-q5_0` | 574 MB |
+| `medium` | 1.53 GB |
+| `large-v3-turbo` | 1.62 GB |
 
-All six understand the 99 languages whisper was trained on, and work out which
-one is being spoken unless you tell them.
+Whisper detects the source language by default. You can also choose it in
+**Settings → General**.
 
 #### Optional Core ML encoder on Apple Silicon
 
@@ -87,27 +67,26 @@ SHA-256 before extracting. [Whisper Turbo Core ML encoder](https://huggingface.c
 84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a
 ```
 
-The Core ML build uses the regular Whisper backend when a model's companion
-encoder is absent. The first launch with the encoder can take longer while
-Core ML prepares it for the machine. [Benchmarks](PERFORMANCE.md#core-ml)
+The Core ML build uses the standard Whisper encoder when a companion
+encoder is absent. The first run with the encoder can take longer while
+Core ML prepares it. [Benchmarks](PERFORMANCE.md#core-ml)
 
 ### Translation
 
-| Model | Size | Where it fits |
-|---|---|---|
-| `qwen3-1.7b-q4` | 1.3 GB | Below 16 GB. Measurably clumsier |
-| `hy-mt3-1.8b-q4` | 1.35 GB | Optional compact multilingual translator |
-| `qwen3-4b-instruct-q4` | 2.5 GB | The default at 16 GB or more |
-| `qwen3-8b-q4` | 5.0 GB | Steadier on long sentences, slower per line |
+| Model ID | Size |
+|---|---:|
+| `qwen3-1.7b-q4` | 1.28 GB |
+| `hy-mt3-1.8b-q4` | 1.35 GB |
+| `qwen3-4b-instruct-q4` | 2.50 GB |
+| `qwen3-8b-q4` | 5.03 GB |
 
-All four use GGUF at Q4_K_M and support the thirteen target languages in Marswind.
-Install Hy-MT3 under **Settings → Models**, then select it as the translation
-model under **Settings → General**.
+All four use GGUF at Q4_K_M and support the app's thirteen target languages.
+For the compact Hy-MT3 translator, install it in **Settings → Models** and
+select it in **Settings → General**. [Translation measurements](PERFORMANCE.md#translation-models)
 
 ## Licenses
 
-Every row in Settings names its license next to the Install button, and the name
-is a link to the terms. This table is the same information in one place.
+Settings shows a link to the model's license before you install it.
 
 | Model | Published by | License |
 |---|---|---|
@@ -118,59 +97,39 @@ is a link to the terms. This table is the same information in one place.
 | Qwen3 8B | [unsloth/Qwen3-8B-GGUF](https://huggingface.co/unsloth/Qwen3-8B-GGUF) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | Tencent Hy-MT3 1.8B | [tencent/Hy-MT3-1.8B-GGUF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) | [Apache-2.0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/02969629feae5b30a9c084179517a5de188f8862/LICENSE.txt) |
 
-Marswind never redistributes these weights, so its own MIT license would be
-unaffected whatever the catalog held. Keeping it to MIT and Apache-2.0 is a
-choice about what to put behind an Install button, not a legal necessity.
-
 ## What a download does
 
-1. Fetches the file over HTTPS from the URL in the catalog. Nothing is
-   mirrored, proxied or rewritten.
-2. Writes it to `<app data>/models/<name>.part`, hashing as it goes.
-3. Compares the digest against the SHA-256 in the catalog. **A mismatch
-   installs nothing** - the partial file is deleted and the error says so.
-4. Renames the file into place.
+1. Streams the file from its catalog URL over HTTPS to a `.part` file,
+   reporting progress and computing its SHA-256.
+2. Checks the digest against the catalog and renames the verified file into
+   place.
+3. On cancellation or failure, removes the partial file before releasing the
+   download slot so another attempt can start.
 
-Sizes and digests come from the Hugging Face LFS metadata of the source
-repositories, which is what makes an interrupted download impossible to mistake
-for a good one. A file that is present at exactly the published size counts as
-installed; hashing gigabytes every time the list is drawn would be the slowest
-thing the app does.
+For files already on disk, the app checks that their size matches the catalog
+when listing installed models.
 
 ## Where they live
 
-```
-macOS:   ~/Library/Application Support/com.marswind.app/models/
-Windows: %APPDATA%\com.marswind.app\models\
+```text
+~/Library/Application Support/com.marswind.app/models/
 ```
 
-Remove them from Settings, or delete the files - the app notices either way.
-Nothing else in that directory is a model: transcripts and exports are its
-neighbours, and are described in
-[ARCHITECTURE.md](ARCHITECTURE.md#data-on-disk).
-
-**A model the catalog no longer lists is not deleted from your disk.** Nothing
-reads it any more, and the app will not offer to remove something it does not
-list, so a file left over from an older version sits there until you delete it
-by hand.
+Use **Settings → Models** to remove installed weights. Transcripts and
+exports use a separate directory. [App data layout](ARCHITECTURE.md#data-on-disk)
 
 ## Adding one
 
-A new entry needs the fields in `ModelSpec`, and the three that cannot be
-guessed are the size, the digest and the license. Hugging Face states the first
-two on the file's page under **LFS**; if you would rather take them from the file
-you already downloaded:
+Add a `ModelSpec` with the publisher's URL, exact file size in bytes,
+SHA-256 and license. Use the file's Hugging Face LFS metadata or measure
+the downloaded file.
 
 ```bash
 shasum -a 256 path/to/model.gguf
 stat -f %z path/to/model.gguf
 ```
 
-The worker formats Qwen prompts as ChatML and recognizes the Hy-MT3 format from
-its GGUF chat template. If a new model needs different turn markers, add its
-format to `translator/src/engine.rs` and check a conversation with history.
-
-The catalog's tests check that every entry is uniquely addressable, that its
-digest is well formed, that its URL ends in its file name, that the license on
-the row matches the repository it points at, that the license is one of the two
-this project offers, and that no `.en` build has slipped in.
+If a translation model uses a new prompt format, update
+[engine.rs](../translator/src/engine.rs) and verify translation across turns.
+The catalog tests check IDs, filenames, checksums, license metadata and the
+multilingual recognition policy.

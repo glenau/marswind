@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Platform: macOS 14.4+](https://img.shields.io/badge/platform-macOS%2014.4%2B-lightgrey.svg)](#対応プラットフォーム)
-[![Version](https://img.shields.io/badge/version-0.2.1-brightgreen.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.2.1-brightgreen.svg)](https://github.com/glenau/marswind/releases/latest)
 
 [English](../../README.md) ·
 [Русский](README.ru.md) ·
@@ -28,266 +28,140 @@
 
 </div>
 
-Marswind はマシンで再生されている音声-YouTube の動画、Google Meet や Teams、Zoom
-の通話、ローカルの動画ファイル-を聞き取り、音声を認識して、話している最中に選んだ
-言語へ翻訳します。
+Marswind は、コンピューターで再生される話し言葉を認識し、字幕と翻訳を
+リアルタイムで表示します。システム全体の音声や、動画や通話を再生しているブラウザーなど、
+特定のアプリの音声を取り込めます。macOS では Core Audio を使います。
 
-API キーもアカウントもインターネットも不要です。モデルは一度だけダウンロードされ、
-その後はローカルで動きます。音声はメモリ上にとどまり、ディスクに書き出されることも、
-どこかへ送られることもありません。
+モデルのダウンロード後は、音声認識と翻訳は端末上で動作します。
 
 ## できること
 
-- **システム音声を取り込む**（仮想オーディオドライバ不要）-マシンが鳴らしている
-  すべて、あるいはブラウザなど単一のアプリケーションだけ
-- **音声を認識する**（GPU 上の whisper.cpp）：字幕は読み手の目の前で書き換わるので
-  はなく、話されるにつれて伸びていきます
-- **話しながら翻訳する**-単語は文の終わりを待たず、確定した時点で翻訳へ送られ、訳
-  文も一語ずつ届きます
-- **モデルをアプリ内で管理**：認識モデル 6 種と翻訳モデル 3 種を、進捗表示と
-  SHA-256 検証つきでダウンロード。すべて MIT または Apache-2.0
-- **すべてのセッションを記録**-後から閲覧でき、テキスト・字幕（`.srt`）・タイミング
-  付き JSON として書き出せます
-- **サンプル音声を同梱**しているので、動画を探さなくても試せます
-- **13 言語のインターフェース**-翻訳先と同じ言語-ライト／ダークテーマ、および文字
-  だけでなく UI 全体を拡大縮小する文字サイズ設定
+- 話し言葉を字幕に順次追加し、確定した内容の翻訳を少しずつ表示します。
+- モデルのダウンロード時に SHA-256 を検証します。カタログには音声認識モデルが 6 種類、翻訳モデルが 4 種類、音声区間検出用に Silero があります。
+- 文字起こしを「履歴」に保存し、テキスト、字幕（`.srt`）、タイムスタンプ付きの JSON として書き出せます。
+- 4 つのサンプル音声、ライト・ダークテーマ、インターフェースの拡大縮小に対応しています。
 
 ### 言語
 
-英語・ロシア語・ドイツ語・スペイン語・フランス語・イタリア語・ポルトガル語・
-ポーランド語・トルコ語・ウクライナ語・中国語・日本語・韓国語。翻訳先としても、
-ウィンドウ自体の言語としても使えます。話されている言語は既定で音声から自動判定され、
-認識は whisper が対応する範囲すべてをカバーします。
+インターフェースと翻訳は英語、ロシア語、ドイツ語、スペイン語、フランス語、
+イタリア語、ポルトガル語、ポーランド語、トルコ語、ウクライナ語、中国語、日本語、
+韓国語の 13 言語に対応しています。初回起動時はシステムの言語設定に従って
+インターフェースの言語と翻訳先が選ばれます。該当する言語がなければ英語になります。
+発話言語は既定で自動検出され、Whisper が扱うすべての言語を認識できます。
 
 ## しくみ
 
 ```
-システム音声  →  16 kHz モノラルへリサンプリング  →  音声区間検出（Silero）
-             →  音声認識（whisper.cpp）
-             →  翻訳（llama.cpp、別プロセス）
-             →  文字起こし：左に原文、その横に訳文
+システム音声 → 16 kHz モノラル → 音声区間検出（Silero）
+            → 音声認識（whisper.cpp） → 翻訳（llama.cpp） → 字幕
 ```
 
-インターフェースより下はすべて Rust で書かれ、専用スレッドで動きます。翻訳が別バイナ
-リなのは、whisper.cpp と llama.cpp が 1 つのプロセスを共有できないからです。設計と
-その理由は [docs/ARCHITECTURE.md](../ARCHITECTURE.md) にあります。
-
-Apple Silicon 上で既定のモデルを使い、[tests/](../../tests/README.md) の合成音声
-コーパスで測定した値です（クリップごとに 3 回実行した中央値）。最初の字幕はクリップ
-開始からおよそ 6 秒、以降は 2〜3 秒ごとに更新され、単語誤り率は明瞭な朗読で 4%、固有
-名詞と数字が並ぶクリップで 23% でした。認識は決定的ではなく 1 回の実行で 20 ポイント
-ほど動くため、これは結果ではなく中央値です。数値の出し方はテスト台のそばに書いてあり
-ます。
+翻訳は別プロセスで実行されます。モデルの読み込み中は音声をメモリに一時保存し、
+音声認識の開始後に処理します。Whisper は言語の自動検出時のエンコーダー出力を再利用
+できます。Apple Silicon 向けの標準ビルドでは、Large v3 Turbo モデルが英語音声に
+短いコンテキストを使います。また Apple Silicon 上の Silero は、処理対象の音声区間が
+伸びるときに、先頭から変化していない部分の状態を再利用します。
+[アーキテクチャ](../ARCHITECTURE.md) · [性能測定](../PERFORMANCE.md)
 
 ## 対応プラットフォーム
 
-| プラットフォーム | 状態 |
-|---|---|
-| **macOS 14.4+** | 対応済み - Core Audio process taps、Metal |
-| **Windows** | 開発中 - WASAPI loopback |
-| **Linux** | 開発中 - PipeWire |
-
-アプリは現時点でも Windows と Linux でビルド・起動できますが、そこでは音声キャプチャ
-が「利用不可」と報告します。つまり聞くものがないウィンドウです。キャプチャより上の層
-はすでにプラットフォーム非依存で動作します。
-
-BlackHole のような仮想オーディオドライバは**どのプラットフォームでも不要**です。
-キャプチャは OS のネイティブ API を通ります。
+Apple Silicon と Intel の Mac で、macOS 14.4 以降ならシステム音声を取り込めます。
+Windows と Linux での音声取り込みは未対応です。
 
 ## 動作要件
 
 | | |
 |---|---|
-| macOS | 14.4 以降、Apple Silicon または Intel |
-| メモリ | 認識のみで 8 GB、翻訳込みで 16 GB |
-| ディスク | 選んだモデルに応じて 0.1〜6.5 GB |
-| ビルドに必要 | [Rust](https://rustup.rs)、[Node.js](https://nodejs.org) 20 以降、cmake（`brew install cmake`） |
+| メモリ | 音声認識には 8 GB、翻訳も使う場合は 16 GB を推奨 |
+| ディスク容量 | 音声認識モデル 1 種類、Silero、必要に応じて翻訳モデル 1 種類で約 80 MB～6.7 GB |
 
 ## インストール
 
-### ダウンロードする
+### ダウンロード
 
-[最新リリース](https://github.com/glenau/marswind/releases/latest)に `.dmg` が
-あります。開いて Marswind を Applications にドラッグするだけ、約 13 MB です。モデル
-は後から、選んだものだけがダウンロードされます。
+[最新リリース](https://github.com/glenau/marswind/releases/latest)から Apple Silicon
+向けには `arm64.dmg`、Intel 向けには `x86_64.dmg` で終わるファイルをダウンロードします。
+ディスクイメージを開き、Marswind を「アプリケーション」フォルダにドラッグします。
 
-**macOS は初回の起動を拒否します。** イメージには署名がありますが公証は受けて
-いません。このプロジェクトには有料の Developer ID 証明書がなく、Gatekeeper は
-証明書のないものをすべて身元不明として扱います。通す手順は次のとおりです。
+アプリには ad hoc 署名が付いています。初回起動が Gatekeeper によってブロックされた
+場合は、ダウンロードしたファイルのチェックサムを確認します。次に
+**システム設定 → プライバシーとセキュリティ**を開き、**セキュリティ**欄の Marswind に
+対して**このまま開く**を選び、起動を承認します。
 
-1. アプリを開いてブロックさせます。**Done** を押してください。「Move to Bin」
-   ではありません。
-2. **システム設定 → プライバシーとセキュリティ**を開き、下の**セキュリティ**まで
-   スクロールします。Marswind がブロックされた旨の行と、その横に**このまま開く**
-   ボタンがあります。
-3. それを押し、Touch ID かパスワードで認証し、もう一度確認します。
+### ソースからビルド
 
-macOS が尋ねるのは一度きりです。このボタンはブロックされた起動のあとにだけ現れ、
-1 時間ほどで消えます。見当たらないときは、もう一度アプリを開いてください。
-
-アプリを右クリックして「開く」を選ぶのは以前からの近道で、macOS 14 では今も
-使えます。macOS 15 で廃止されたため、どの環境でも通るのは設定を経由する手順です。
-
-### または自分でビルドする
+Xcode コマンドラインツール（`xcode-select --install`）、安定版 [Rust](https://rustup.rs)、
+npm が使える [Node.js](https://nodejs.org) 20 以降、[CMake](https://cmake.org) を
+インストールします。
 
 ```bash
 git clone https://github.com/glenau/marswind.git
 cd marswind
-npm install
-npm run install:macos
+bash scripts/install-macos.sh
 ```
 
-これで翻訳ワーカーとリリースバンドルがビルドされ、ad-hoc 署名のうえ
-`/Applications/Marswind.app` にコピーされます。初回ビルドには数分かかります-
-whisper.cpp と llama.cpp をソースからコンパイルするためです。ほかに必要なものはありません。取得すべきサブモジュールも、手で入れる
-ライブラリも、先に落としておくモデルもありません。
+スクリプトはロックファイルに記載された依存関係をインストールし、翻訳コンポーネントと
+アプリをビルドして署名します。アプリは `/Applications/Marswind.app` にコピーされます。
+自分のアカウントにだけインストールする場合は
+`bash scripts/install-macos.sh "$HOME/Applications"` を実行します。
 
 ### 初回起動
 
-1. `open /Applications/Marswind.app`
-2. macOS が**オーディオ録音**の許可を求めます。許可してください-なければアプリは何も
-   聞こえません。拒否してしまった場合は、システム設定 → プライバシーとセキュリティ →
-   オーディオ録音 から再度許可できます。
-3. **設定**を開き、認識モデルと翻訳モデルを 1 つずつダウンロードします。16 GB
-   以上のマシンでは `Large v3 Turbo (compressed)` と `Qwen3 4B Instruct` が既定で、
-   `Small` と `Qwen3 1.7B` なら 8 GB に収まります。合計 3 GB ほどで、いずれも公開
-   されたチェックサムと照合されます。各行にはその重みのライセンスが示されています -
-   [docs/MODELS.md](../MODELS.md) を参照してください。
-4. **聞き取りを開始**を押し、音声のあるものを再生します。動画を探すのが面倒なら、
-   設定にサンプルクリップが 4 つ入っています。
-
-自分でビルドしたコピーについて 2 点：
-
-- **ad-hoc 署名です。** 同じビルドであれば署名は安定しているので録音許可は保持されま
-  すが、リビルドすると別の identity になり macOS が再び尋ねます。これを解消するのは
-  Developer ID 証明書で、まだ用意されていません。
-- **実行中にアプリを移動しないでください。** 更新するには `npm run install:macos` を
-  再実行します。`/Applications/Marswind.app` をその場で置き換えます。
+1. Marswind を開き、**設定 → モデル**で音声認識モデルをインストールします。Silero も同時にインストールされます。翻訳を使う場合は翻訳モデルもインストールします。
+2. メモリが 16 GB 以上の Mac には `Large v3 Turbo (compressed)` と `Qwen3 4B Instruct`（合計約 3.1 GB）、8 GB 以上 16 GB 未満の Mac には `Small` と `Qwen3 1.7B`（合計約 1.8 GB）を推奨します。
+3. **自動選択**は推奨モデルがインストール済みならそのモデルを使い、未インストールなら一覧で同じ種類のインストール済みモデルの先頭を選びます。**設定 → 一般**で、軽量な翻訳モデル Hy-MT3 1.8B など、インストール済みのモデルを手動で選択できます。翻訳モデルがなければ原文字幕を表示します。[モデルとライセンス](../MODELS.md)
+4. **聞き取りを開始**を押し、macOS に求められたらシステム音声の録音を許可します。話し声が含まれる音声や設定画面のサンプルを再生します。[音声録音の許可](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac)
 
 ### アップデート
 
-**設定 → このアプリについて → アップデートを確認。** 新しいリリースがあるかを GitHub
-に尋ね、あれば「ダウンロード」にイメージを取得し、隣に公開されたチェックサムと照合して
-Finder で表示します。導入は初回と同じドラッグです。
+**設定 → このアプリについて → アップデートを確認**を選びます。新しいバージョンが
+見つかったら、**ダウンロード**を押します。アプリが Mac のアーキテクチャに対応した
+ディスクイメージを「ダウンロード」に保存し、SHA-256 を照合して Finder に表示します。
+イメージを開き、「アプリケーション」内の Marswind を置き換えます。
 
-自動では何も確認しません。タイマーも起動時の確認もなく、ボタンを押していない
-ネットワーク通信は行いません。
-
-自分でビルドしたコピーは、入れたときと同じ方法で更新します。もう一度
-`npm run install:macos` を実行してください。
-
-### ディスクイメージの作成
-
-```bash
-npm run build:dmg
-```
-
-リリースバンドルをビルドし、署名し、
-`src-tauri/target/Marswind-<バージョン>-<アーキテクチャ>.dmg` にまとめます。リリース
-に添付されるのと同じイメージで、Gatekeeper についても上と同じ注意が当てはまります。
-その周辺の手順は [docs/RELEASING.md](../RELEASING.md) にあります。
+ソースからビルドしたアプリを更新するには、アプリを終了してローカルリポジトリを
+更新し、同じインストール先でスクリプトを再実行します。再ビルド後に macOS が
+システム音声の録音許可を再度求めることがあります。
 
 ## 開発
 
-`tauri dev` は `Info.plist` も署名もない素の実行ファイルを生成し、その形では Core
-Audio の process tap は動きません。代わりに、デバッグバンドルをビルドして署名し起動
-する次のコマンドを使ってください：
-
 ```bash
 npm run dev:macos
+npm run check
+npm run build:dmg
 ```
 
-| コマンド | 内容 |
-|---|---|
-| `npm run dev:macos` | デバッグバンドルをビルド・署名・起動 |
-| `npm run install:macos` | リリースバンドルをビルドしてインストール |
-| `npm run check` | Svelte と TypeScript の型チェック |
-| `npm run build:dmg` | 他人に渡せる署名済み `.dmg` |
-| `npm run build:sidecar` | 翻訳ワーカーのみ |
-| `npm run build:icons` | `scripts/make-icon.py` からアイコンを再生成 |
-| `npm run build:social` | GitHub がリンクに表示するプレビューカードを描き直す |
-| `npm run licenses` | ロックファイルから `THIRD-PARTY-NOTICES.md` を再生成する |
-
-CI はありません。whisper.cpp と llama.cpp をソースからコンパイルし、テスト環境がシステム
-出力経由で音声を再生するため、すべてのチェックはローカルコマンドです。一覧は
-[CONTRIBUTING.md](../../CONTRIBUTING.md) にあります。
+`dev:macos` はデバッグ版のビルド、署名、起動を行います。`check` は Svelte と
+TypeScript を検査します。`build:dmg` は署名済みアプリのディスクイメージと
+チェックサムファイルを Cargo のビルド先（既定では `src-tauri/target`）に生成します。
+[開発とビルド](../../CONTRIBUTING.md) · [リリース手順](../RELEASING.md) · [Apple Silicon で Core ML エンコーダーを使うビルド](../MODELS.md#optional-core-ml-encoder-on-apple-silicon)
 
 ## テスト
 
-ユニットテストは純粋なロジックを対象とします。[tests/](../../tests/README.md) の
-スクリプトはシステム出力から音声を再生し、実際のパイプラインの出力を採点します-認識・
-翻訳・レイテンシをまとめて評価します。
+クローン直後に Rust のテストを実行する場合は、先に翻訳コンポーネントをビルドします。
 
 ```bash
 npm run build:sidecar
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path translator/Cargo.toml
 ```
 
-1 行目は一度だけ必要で、その後は `cargo clean` のあとだけです。Tauri は翻訳ワーカーを
-サイドカーとして同梱するため、そのバイナリがない間はビルドスクリプトが `src-tauri` の
-ビルド自体を拒否します。新しいクローンでは `cargo test` 単体が
-`resource path 'binaries/marswind-translator-…' doesn't exist` で止まります。
-`npm run` のビルドコマンドはこの手順を代わりに行いますが、`cargo` を直接呼ぶ場合は行いません。
-
-パイプラインのスクリプトには、ビルドして署名したバンドルとインストール済みのモデルが必要です。
-
-```bash
-npm run dev:macos
-tests/run-capture.sh
-tests/run-asr.sh
-tests/run-pipeline.sh
-```
-
-このコーパスでの 1 回の実行は単語誤り率で 20 ポイントほど振れるため、単独の数値には
-意味がありません。複数回の中央値を比較し、スコアだけでなく文字起こしそのものを読んで
-ください。
+音声取り込み、認識、翻訳の検証スクリプトには、署名済みのアプリとインストール済みの
+モデルが必要です。テスト音声はシステム出力から再生されます。
+[テストコマンドと測定方法](../../tests/README.md)
 
 ## プライバシー
 
-- 音声は**メモリ上**で取り込み・リサンプリング・認識されます。ディスクに書き出される
-  ことも、どこかへ送られることもありません。
-- ネットワーク通信は、ボタンを押したときだけです。モデルのダウンロードと更新の確認の
-  2 つで、タイマーや起動時の通信はありません。
-- テレメトリも解析もクラッシュレポートもアカウントもありません。
-- 文字起こしはアプリのデータディレクトリだけに書き込まれます（履歴表示のため）。
-  アプリ内から削除できます。
+音声はメモリ上で処理されます。文字起こしは端末に保存され、「履歴」から削除できます。
+アプリが通信するのは、モデルのダウンロード、更新の確認、更新のダウンロードを操作した
+ときだけです。アカウントは不要で、テレメトリーもありません。
 
 ## コントリビュート
 
-バグ報告・アイデア・プルリクエストを歓迎します。
-[CONTRIBUTING.md](../../CONTRIBUTING.md) にセットアップ、チェック項目、コミット規約、
-レビューの観点をまとめています。大きめの変更を始める前に issue を立ててください-一見
-明らかな改善のいくつかは、すでに試して測定のうえ元に戻されています。
-
-- [行動規範](../../CODE_OF_CONDUCT.md)
-- [セキュリティポリシー](../../SECURITY.md)-脆弱性は issue ではなく非公開で報告して
-  ください
-
-## 使用技術
-
-| | | |
-|---|---|---|
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 音声認識と、それに含まれる Silero VAD の実装 |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | 翻訳、別プロセスで動作 |
-| [ggml](https://github.com/ggml-org/ggml) | MIT | 両者の下にあるテンソルライブラリと Metal バックエンド |
-| [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) | Unlicense | whisper.cpp の Rust バインディング |
-| [llama-cpp-2](https://github.com/utilityai/llama-cpp-rs) | MIT / Apache-2.0 | llama.cpp の Rust バインディング |
-| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | フレーズの区切りを見つけるモデル |
-| [Tauri](https://tauri.app) | MIT / Apache-2.0 | ウィンドウとプロセス境界 |
-| [Svelte](https://svelte.dev) | MIT | インターフェース |
-| [rubato](https://github.com/HEnquist/rubato) | MIT | whisper の手前にある FFT リサンプラー |
-
-依存関係の全体と各パッケージのライセンスは
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) にあります。ロックファイルから
-生成され、ライセンス本体と並べてアプリの中に同梱されます。
-
-**モデルはこの対象外です。** モデルは利用者の求めに応じて
-[Hugging Face](https://huggingface.co) から取得され、公開者の条件をそのまま引き継ぎ
-ます。カタログに載るのは、読まずに受け入れられる条件のものだけです。whisper と
-Silero のモデルは MIT、Qwen3 は Apache-2.0 です。設定の各行は、ダウンロードが
-始まる前にライセンスを示します。詳細は [docs/MODELS.md](../MODELS.md) にあります。
+[コントリビューションガイド](../../CONTRIBUTING.md) · [行動規範](../../CODE_OF_CONDUCT.md) · [脆弱性の報告](../../SECURITY.md)
 
 ## ライセンス
 
-MIT - [LICENSE](../../LICENSE) を参照してください。これはこのリポジトリについての
-ものでモデルは対象外であり、上の一覧はそれが指し示すライセンスの代わりにはなりません。
+Marswind のコードは [MIT](../../LICENSE) ライセンスです。Whisper と Silero は MIT、
+Qwen3 と Hy-MT3 は Apache-2.0 で配布されています。モデルのダウンロード前にアプリ内で
+ライセンスを確認できます。[モデルのライセンス](../MODELS.md#licenses) · [依存関係のライセンス](../../THIRD-PARTY-NOTICES.md)
