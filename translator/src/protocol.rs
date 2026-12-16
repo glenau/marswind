@@ -22,6 +22,39 @@ pub struct Request {
     pub history: Vec<Pair>,
     /// Target language in English, as the model should see it: "Russian".
     pub target: String,
+    #[serde(default)]
+    pub profile: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Command {
+    Translate(Request),
+    Control { id: u64, command: Control },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    Reset,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResetReply {
+    pub id: u64,
+    pub reset: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerTiming {
+    pub tokenize_ms: f64,
+    pub prefill_ms: f64,
+    pub first_token_ms: Option<f64>,
+    pub decode_ms: f64,
+    pub prompt_tokens: usize,
+    pub reused_tokens: usize,
+    pub output_tokens: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -33,6 +66,8 @@ pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<WorkerTiming>,
 }
 
 /// A piece of a translation, sent while it is still being generated.
@@ -88,6 +123,7 @@ mod tests {
             text: Some("Добрый вечер.".into()),
             error: None,
             ms: 120,
+            timing: None,
         })
         .unwrap();
 
@@ -102,6 +138,7 @@ mod tests {
             text: None,
             error: Some("out of memory".into()),
             ms: 0,
+            timing: None,
         })
         .unwrap();
 
@@ -131,9 +168,22 @@ mod tests {
             text: Some("Первая строка.\nВторая строка.".into()),
             error: None,
             ms: 10,
+            timing: None,
         })
         .unwrap();
 
         assert!(!json.contains('\n'), "a newline would break the framing");
+    }
+
+    #[test]
+    fn a_reset_is_separate_from_a_translation_request() {
+        let command = serde_json::from_str::<Command>(r#"{"id":7,"command":"reset"}"#).unwrap();
+        assert!(matches!(
+            command,
+            Command::Control {
+                id: 7,
+                command: Control::Reset,
+            }
+        ));
     }
 }

@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Platform: macOS 14.4+](https://img.shields.io/badge/platform-macOS%2014.4%2B-lightgrey.svg)](#підтримка-платформ)
-[![Version](https://img.shields.io/badge/version-0.2.1-brightgreen.svg)](https://github.com/glenau/marswind/releases/latest)
+[![Version](https://img.shields.io/badge/version-0.2.2-brightgreen.svg)](https://github.com/glenau/marswind/releases/latest)
 
 [English](../../README.md) ·
 [Русский](README.ru.md) ·

@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
+use crossbeam_channel::{bounded, RecvTimeoutError};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::language::Language;
-use super::{Pair, TranslateError, Translator};
+use super::{Pair, TranslateError};
 
 const BINARY_NAME: &str = "marswind-translator";
 
@@ -29,6 +31,8 @@ struct Request<'a> {
     source: &'a str,
     history: &'a [Pair],
     target: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    profile: bool,
 }
 
 /// One line back from the worker. A `delta` is a piece of a translation still
@@ -42,6 +46,37 @@ struct Response {
     text: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    timing: Option<WorkerTiming>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkerTiming {
+    tokenize_ms: f64,
+    prefill_ms: f64,
+    first_token_ms: Option<f64>,
+    decode_ms: f64,
+    prompt_tokens: usize,
+    reused_tokens: usize,
+    output_tokens: usize,
+}
+
+pub(super) struct Translated {
+    pub text: String,
+    pub timing: Option<WorkerTiming>,
+}
+
+#[derive(Serialize)]
+struct ResetRequest {
+    id: u64,
+    command: &'static str,
+}
+
+#[derive(Deserialize)]
+struct ResetReply {
+    id: u64,
+    reset: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +117,13 @@ impl SidecarProcess {
         if let Some(child) = child {
             Self::terminate(child);
         }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.0
+            .lock()
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     fn terminate(mut child: Child) {
@@ -181,40 +223,65 @@ impl SidecarTranslator {
         );
         Ok(())
     }
-}
 
-impl Drop for SidecarTranslator {
-    fn drop(&mut self) {
-        self.process.stop();
-    }
-}
-
-impl Translator for SidecarTranslator {
-    fn name(&self) -> &'static str {
-        "llm"
+    pub(super) fn is_alive(&self) -> bool {
+        self.process.is_alive()
     }
 
-    fn translate(
+    /// Clear the previous conversation as part of stopping, before retaining
+    /// the model. A failed reset leaves nothing to reuse.
+    pub(super) fn reset(&mut self, timeout: Duration) -> bool {
+        let process = Arc::clone(&self.process);
+        let (completed, pending) = bounded::<()>(0);
+        let Ok(watchdog) = std::thread::Builder::new()
+            .name("marswind-mt-reset".into())
+            .spawn(move || {
+                if matches!(
+                    pending.recv_timeout(timeout),
+                    Err(RecvTimeoutError::Timeout)
+                ) {
+                    process.stop();
+                }
+            })
+        else {
+            return false;
+        };
+
+        let id = self.take_id();
+        let request = ResetRequest {
+            id,
+            command: "reset",
+        };
+        let mut line = String::new();
+        let reset = self.send(&request).is_ok()
+            && self
+                .stdout
+                .read_line(&mut line)
+                .is_ok_and(|bytes| bytes > 0)
+            && serde_json::from_str::<ResetReply>(line.trim())
+                .is_ok_and(|reply| reply.id == id && reply.reset);
+
+        drop(completed);
+        let _ = watchdog.join();
+        reset && self.is_alive()
+    }
+
+    pub(super) fn translate(
         &mut self,
         source: &str,
         history: &[Pair],
         target: Language,
+        profile: bool,
         on_delta: &mut dyn FnMut(&str),
-    ) -> Result<String, TranslateError> {
-        let id = self.next_id;
-        self.next_id += 1;
-
-        let request = serde_json::to_string(&Request {
+    ) -> Result<Translated, TranslateError> {
+        let id = self.take_id();
+        self.send(&Request {
             id,
             source,
             history,
             target: target.name,
-        })
-        .map_err(|e| TranslateError::Generation(e.to_string()))?;
-
-        writeln!(self.stdin, "{request}")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|e| TranslateError::Generation(format!("the worker is gone: {e}")))?;
+            profile,
+        })?;
 
         // Requests are answered in order, so anything with a different id is a
         // stale answer from a request we gave up on.
@@ -249,8 +316,31 @@ impl Translator for SidecarTranslator {
             if let Some(error) = response.error {
                 return Err(TranslateError::Generation(error));
             }
-            return Ok(response.text.unwrap_or_default());
+            return Ok(Translated {
+                text: response.text.unwrap_or_default(),
+                timing: response.timing,
+            });
         }
+    }
+
+    fn send(&mut self, request: &impl Serialize) -> Result<(), TranslateError> {
+        let request = serde_json::to_string(request)
+            .map_err(|e| TranslateError::Generation(e.to_string()))?;
+        writeln!(self.stdin, "{request}")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|e| TranslateError::Generation(format!("the worker is gone: {e}")))
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+}
+
+impl Drop for SidecarTranslator {
+    fn drop(&mut self) {
+        self.process.stop();
     }
 }
 
@@ -314,13 +404,9 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    #[test]
-    fn stopping_the_process_unblocks_an_unready_sidecar() {
-        use std::{sync::mpsc, time::Duration};
-
+    fn test_worker(mut command: Command) -> SidecarTranslator {
         let process = Arc::new(SidecarProcess::default());
-        let mut child = Command::new("/bin/sleep")
-            .arg("30")
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -328,13 +414,48 @@ mod tests {
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         assert!(process.publish(child, &AtomicBool::new(false)));
-
-        let mut translator = SidecarTranslator {
-            process: Arc::clone(&process),
+        SidecarTranslator {
+            process,
             stdin,
             stdout,
             next_id: 1,
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_acknowledged_reset_keeps_the_worker_alive() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(
+            r#"IFS= read -r request &&
+               [ "$request" = '{"id":1,"command":"reset"}' ] &&
+               printf '%s\n' '{"id":1,"reset":true}' &&
+               IFS= read -r next"#,
+        );
+        let mut translator = test_worker(command);
+        assert!(translator.reset(Duration::from_secs(2)));
+        assert!(translator.is_alive());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_does_not_acknowledge_reset_is_reaped() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let mut translator = test_worker(command);
+        assert!(!translator.reset(Duration::from_millis(25)));
+        assert!(!translator.is_alive());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_process_unblocks_an_unready_sidecar() {
+        use std::{sync::mpsc, time::Duration};
+
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let mut translator = test_worker(command);
+        let process = Arc::clone(&translator.process);
         let (done, ready) = mpsc::channel();
         let reader = std::thread::spawn(move || done.send(translator.wait_until_ready()).unwrap());
         process.stop();
@@ -363,6 +484,7 @@ mod tests {
             source: "Good evening.",
             history: &[],
             target: language.name,
+            profile: false,
         })
         .unwrap();
 
@@ -381,6 +503,7 @@ mod tests {
             source: "They voted.",
             history: &history,
             target: "Russian",
+            profile: false,
         })
         .unwrap();
 

@@ -77,6 +77,12 @@ export type TranslateState = WorkerPhase & {
   targetLanguage: string | null;
 };
 
+export type CaptionEventTiming = {
+  audioEndMs?: number;
+  emittedMs?: number;
+  finishedMs?: number;
+};
+
 export type TranslationEvent = {
   line: number;
   /** Which piece of the row this is. A row is translated in segments as its
@@ -87,6 +93,7 @@ export type TranslationEvent = {
   translationMs: number;
   /** Time to the first word appearing, which is what the reader waits for. */
   firstWordMs: number;
+  timing?: CaptionEventTiming;
 };
 
 /** A translation while it is still being written. Carries the text so far. */
@@ -94,6 +101,7 @@ export type TranslationPartialEvent = {
   line: number;
   seq: number;
   text: string;
+  timing?: CaptionEventTiming;
 };
 
 export type LevelEvent = {
@@ -118,9 +126,26 @@ export type TranscriptEvent = {
   segments: number;
   text: string;
   tentative: string;
+  tentativeSeparator?: string;
   final: boolean;
   inferenceMs: number;
   windowSeconds: number;
+  timing?: CaptionEventTiming;
+};
+
+export type CaptionStage = "asr_draft" | "asr_stable" | "mt_first" | "mt_final";
+
+/** WebView timestamps translated to the native monotonic clock. */
+export type PerformanceFrame = {
+  stage: CaptionStage;
+  line: number;
+  seq: number | null;
+  receivedAtMs: number;
+  domAtMs: number;
+  frameAtMs: number;
+  clockErrorMs: number;
+  audioEndMs?: number;
+  eventAtMs?: number;
 };
 
 /** A segment the translator was too far behind to take. */
@@ -194,6 +219,9 @@ export const startTranslation = (modelId: string, targetLanguage: string) =>
   invoke<void>("start_translation", { modelId, targetLanguage });
 export const startRecognition = (modelId: string, language: string | null) =>
   invoke<void>("start_recognition", { modelId, language });
+export const performanceClock = () => invoke<number | null>("performance_clock");
+export const reportPerformanceFrames = (frames: PerformanceFrame[]) =>
+  invoke<void>("report_performance_frames", { frames });
 
 export const startSession = (meta: {
   startedAt: string;

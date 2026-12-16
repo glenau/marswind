@@ -6,11 +6,17 @@
 //! consecutive runs agree on: the longest common prefix of the previous
 //! hypothesis and the current one is committed, the rest stays provisional.
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Word {
     pub text: String,
     /// End of this word in seconds from the start of the current window.
     pub end: f64,
+    /// Whitespace-free scripts are split into stable graphemes.
+    pub compact: bool,
+    /// This unit follows the preceding one without whitespace in the hypothesis.
+    pub joins_previous: bool,
+    pub boundary_confirmed: bool,
+    pub timing: Option<crate::perf::SourceTiming>,
 }
 
 #[derive(Default)]
@@ -28,7 +34,11 @@ impl LocalAgreement {
     /// stable. The uncommitted remainder is kept for the next comparison.
     pub fn advance(&mut self, hypothesis: &[Word]) -> Vec<Word> {
         let agreed = common_prefix_len(&self.previous, hypothesis);
-        let committed = hypothesis[..agreed].to_vec();
+        let mut committed = hypothesis[..agreed].to_vec();
+        for (word, previous) in committed.iter_mut().zip(&self.previous) {
+            word.boundary_confirmed = terminal_punctuation(&word.text)
+                .is_some_and(|mark| Some(mark) == terminal_punctuation(&previous.text));
+        }
         self.previous = hypothesis[agreed..].to_vec();
         committed
     }
@@ -52,7 +62,7 @@ impl LocalAgreement {
 fn common_prefix_len(a: &[Word], b: &[Word]) -> usize {
     a.iter()
         .zip(b.iter())
-        .take_while(|(x, y)| normalize(&x.text) == normalize(&y.text))
+        .take_while(|(x, y)| same_spoken_unit(x, y))
         .count()
 }
 
@@ -66,6 +76,17 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
+pub fn same_spoken_unit(a: &Word, b: &Word) -> bool {
+    if a.compact || b.compact {
+        let a = a.text.trim_end_matches(is_suffix_punctuation);
+        let b = b.text.trim_end_matches(is_suffix_punctuation);
+        return !a.is_empty() && a == b;
+    }
+
+    let a = normalize(&a.text);
+    !a.is_empty() && a == normalize(&b.text)
+}
+
 pub fn join(words: &[Word]) -> String {
     let mut out = String::new();
     for word in words {
@@ -73,15 +94,33 @@ pub fn join(words: &[Word]) -> String {
         if text.is_empty() {
             continue;
         }
-        let needs_space = !out.is_empty()
-            && !text.starts_with(|c: char| ",.!?;:%)]}".contains(c))
-            && !out.ends_with(['(', '[', '{', '"', '\'', '-']);
-        if needs_space {
-            out.push(' ');
-        }
+        out.push_str(separator(&out, word));
         out.push_str(text);
     }
     out
+}
+
+pub fn separator(prefix: &str, word: &Word) -> &'static str {
+    if prefix.is_empty()
+        || word.joins_previous
+        || word.text.trim_start().starts_with(is_suffix_punctuation)
+        || prefix.ends_with(['(', '[', '{', '"', '\'', '-', '「', '『', '（', '【', '《'])
+    {
+        ""
+    } else {
+        " "
+    }
+}
+
+pub fn is_suffix_punctuation(c: char) -> bool {
+    ",.!?;:%)]}…。、，．！？；：）】」』》،؛؟।॥".contains(c)
+}
+
+pub fn terminal_punctuation(text: &str) -> Option<char> {
+    text.trim_end_matches(['"', '\'', '”', '’', '»', '」', '』', '）', '】', '》'])
+        .chars()
+        .last()
+        .filter(|&c| is_suffix_punctuation(c))
 }
 
 #[cfg(test)]
@@ -94,6 +133,7 @@ mod tests {
             .map(|(text, end)| Word {
                 text: (*text).to_string(),
                 end: *end,
+                ..Word::default()
             })
             .collect()
     }

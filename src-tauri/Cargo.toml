@@ -1,6 +1,6 @@
 [package]
 name = "marswind"
-version = "0.2.1"
+version = "0.2.2"
 description = "Offline live subtitles and translation for system audio"
 authors = ["Gleb Naumov"]
 license = "MIT"
@@ -49,6 +49,7 @@ futures-util = { version = "0.3.33", default-features = false, features = ["std"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream", "http2"] }
 tokio = { version = "1.53.1", default-features = false, features = ["fs", "io-util"] }
 self_cell = "1.3.0"
+unicode-segmentation = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

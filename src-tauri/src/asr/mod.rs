@@ -8,7 +8,7 @@
 pub mod agreement;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,14 +17,19 @@ use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+use unicode_segmentation::UnicodeSegmentation;
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext,
     WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::audio::{AudioReader, TARGET_SAMPLE_RATE};
+use crate::perf::{self, SourceTiming};
 use crate::WorkerPhase;
-use agreement::{join, LocalAgreement, Word};
+use agreement::{
+    is_suffix_punctuation, join, same_spoken_unit, separator, terminal_punctuation, LocalAgreement,
+    Word,
+};
 
 const SAMPLE_RATE_F: f64 = TARGET_SAMPLE_RATE as f64;
 
@@ -107,6 +112,8 @@ const MIN_SEGMENT_CLAUSE_WORDS: usize = 5;
 /// arrive about every two seconds of speech. Smaller ones translate worse -
 /// there is not enough of a clause to place the words - and stop being free.
 const MAX_SEGMENT_WORDS: usize = 8;
+const EARLY_SEGMENT_SENTENCE_WORDS: usize = 2;
+const EARLY_SEGMENT_CLAUSE_WORDS: usize = 4;
 /// Words at the end of a hypothesis that are never committed, however often
 /// whisper repeats them.
 ///
@@ -192,10 +199,13 @@ struct TranscriptEvent {
     text: String,
     /// Words seen once. Shown dimmed, and may still be revised.
     tentative: String,
+    tentative_separator: &'static str,
     #[serde(rename = "final")]
     is_final: bool,
     inference_ms: u64,
     window_seconds: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timing: Option<SourceTiming>,
 }
 
 struct Running {
@@ -217,7 +227,10 @@ pub struct Caption {
     pub seq: u32,
     pub text: String,
     pub queued_at: Instant,
+    pub timing: Option<SourceTiming>,
 }
+
+static NEXT_ROW_BASE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 pub struct AsrEngine {
@@ -319,11 +332,17 @@ fn spawn_worker(
     std::thread::Builder::new()
         .name("marswind-asr".into())
         .spawn(move || {
+            let test_pcm = audio.is_test_pcm();
             let result = run(&app, audio, &config, &subscribers, &stop, &phase);
             if !stop.load(Ordering::Relaxed) {
-                let error = result
-                    .err()
-                    .map_or_else(|| "audio capture ended".into(), |error| error.to_string());
+                let error = match result {
+                    Ok(()) if test_pcm => {
+                        WorkerPhase::Idle.publish(&app, &phase);
+                        return;
+                    }
+                    Ok(()) => "audio capture ended".into(),
+                    Err(error) => error.to_string(),
+                };
                 log::error!("recognition stopped with an error: {error}");
                 WorkerPhase::Failed { error }.publish(&app, &phase);
             }
@@ -405,6 +424,11 @@ fn run(
 ) -> Result<(), AsrError> {
     let loading = Instant::now();
     let selftest = std::env::var_os("MARSWIND_SELFTEST").is_some();
+    // Grapheme-level agreement changes where Whisper's audio window is
+    // trimmed. Keep phrase-level recognition for compact scripts until the
+    // incremental policy preserves quality.
+    let split_compact =
+        selftest && std::env::var("MARSWIND_SELFTEST_COMPACT_ASR").as_deref() == Ok("1");
     let default_audio_context = AudioContextMode::for_model(&config.model_id);
     let context_override = if selftest {
         AudioContextMode::selftest_override()?
@@ -421,16 +445,20 @@ fn run(
     let english_id = whisper_rs::get_lang_id("en");
     let mut use_short_context =
         context_override.is_some() || spoken.is_none_or(|lang| lang == "en");
-    let (flash_override, step_override) = if selftest {
+    let (flash_override, step_override, flush_override) = if selftest {
         (
             std::env::var("MARSWIND_SELFTEST_FLASH_ATTENTION").ok(),
             std::env::var("MARSWIND_SELFTEST_STEP_MS")
                 .ok()
                 .and_then(|ms| ms.parse::<u32>().ok())
                 .filter(|ms| (100..=5000).contains(ms)),
+            std::env::var("MARSWIND_SELFTEST_FLUSH_MS")
+                .ok()
+                .and_then(|ms| ms.parse::<u32>().ok())
+                .filter(|ms| (300..=2000).contains(ms)),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     let flash_attention = match flash_override.as_deref() {
         Some("0") => false,
@@ -467,11 +495,18 @@ fn run(
     let min_samples = (MIN_INFER_SECONDS * SAMPLE_RATE_F) as usize;
     let step_seconds = step_override.map_or(STEP_SECONDS, |ms| f64::from(ms) / 1000.0);
     let step_samples = (step_seconds * SAMPLE_RATE_F) as usize;
+    let flush_silence = flush_override.map_or(FLUSH_SILENCE_SECONDS, |ms| ms as f32 / 1000.0);
     let max_samples = (MAX_WINDOW_SECONDS * SAMPLE_RATE_F) as usize;
 
     let mut window: Vec<f32> = Vec::with_capacity(max_samples + step_samples);
     let mut agreement = LocalAgreement::new();
-    let mut row = Row::default();
+    let trace = perf::enabled();
+    let mut row = Row {
+        id: NEXT_ROW_BASE.fetch_add(1 << 32, Ordering::Relaxed),
+        early_first_segment: selftest
+            && std::env::var("MARSWIND_SELFTEST_SEGMENTS").as_deref() == Ok("early"),
+        ..Row::default()
+    };
     let mut history: Vec<String> = Vec::new();
     let mut fresh_samples = 0usize;
     // How much of the window, from its start, has already become committed
@@ -515,6 +550,7 @@ fn run(
             continue;
         }
         fresh_samples = 0;
+        let delivered_ms = trace.then(|| audio.delivered_at_cursor_ms()).flatten();
 
         // A window of digital silence cannot start a phrase. Skip the VAD
         // while idle and keep it responsible for pauses during speech.
@@ -556,6 +592,7 @@ fn run(
             0
         };
         let started = Instant::now();
+        let asr_started_ms = trace.then(perf::now_ms);
         let mut hypothesis = transcribe(
             &mut state,
             &window,
@@ -563,6 +600,7 @@ fn run(
             &prompt,
             threads,
             audio_ctx_frames,
+            split_compact,
         )?;
         if check_detected_language {
             let detected_id = state.full_lang_id_from_state();
@@ -580,6 +618,7 @@ fn run(
                     &prompt,
                     threads,
                     audio_ctx_frames,
+                    split_compact,
                 )?;
             }
         }
@@ -599,7 +638,19 @@ fn run(
         // the last hypothesis up against the head of this one, and a re-read
         // word at the front pushes the two out of step - which is how a word
         // ends up committed twice and the caption reads "Good Good evening".
-        let hypothesis = drop_repeat_of(&recent, hypothesis, captioned_until);
+        let mut hypothesis = drop_repeat_of(&recent, hypothesis, captioned_until);
+        let window_seconds = window.len() as f64 / SAMPLE_RATE_F;
+        if trace {
+            for word in &mut hypothesis {
+                word.timing = Some(SourceTiming {
+                    audio_end_ms: delivered_ms.map(|delivered| {
+                        delivered - (window_seconds - word.end.clamp(0.0, window_seconds)) * 1000.0
+                    }),
+                    asr_started_ms,
+                    ..SourceTiming::default()
+                });
+            }
+        }
 
         // A window that loops the same phrase back at us is whisper failing,
         // not the speaker repeating themselves. Feeding it into the committed
@@ -623,7 +674,8 @@ fn run(
         let stable_len = hypothesis.len().saturating_sub(UNSTABLE_TAIL_WORDS);
         let (stable, tail) = hypothesis.split_at(stable_len);
 
-        let newly = agreement.advance(stable);
+        let mut newly = agreement.advance(stable);
+        mark_stable(&mut newly);
         row.words.extend(newly.iter().cloned());
         if let Some(last) = newly.last() {
             captioned_until = captioned_until.max(last.end);
@@ -637,16 +689,19 @@ fn run(
         // shown. The window must be cleared either way: audio that has already
         // been captioned and then goes quiet would otherwise sit there and be
         // transcribed a second time when speech resumes.
-        let phrase_ended = speech.trailing_silence >= FLUSH_SILENCE_SECONDS;
+        let phrase_ended = speech.trailing_silence >= flush_silence;
 
         if phrase_ended || overlong {
             // Nothing more is coming for this phrase, so the tail that was held
             // back is as good as it will get.
-            let flushed = agreement.flush();
+            let mut flushed = agreement.flush();
+            let mut tail = tail.to_vec();
+            mark_stable(&mut flushed);
+            mark_stable(&mut tail);
             remember(&mut recent, &flushed);
-            remember(&mut recent, tail);
+            remember(&mut recent, &tail);
             row.words.extend(flushed);
-            row.words.extend_from_slice(tail);
+            row.words.extend(tail);
             close_rows(
                 app,
                 subscribers,
@@ -694,16 +749,26 @@ fn run(
             &mut skip_reporter(app),
         );
 
+        let text = join(&row.words);
+        let tentative_separator = provisional
+            .first()
+            .map_or("", |word| separator(&text, word));
         emit(
             app,
             TranscriptEvent {
                 line: row.id,
                 segments: row.seq,
-                text: join(&row.words),
+                text,
                 tentative: join(&provisional),
+                tentative_separator,
                 is_final: false,
                 inference_ms,
                 window_seconds: seconds(window.len()),
+                timing: row
+                    .words
+                    .last()
+                    .or_else(|| provisional.last())
+                    .and_then(|word| word.timing),
             },
         );
 
@@ -735,6 +800,16 @@ struct Row {
     /// Matches the `line` of the transcript events, so the UI can attach
     /// translations to the right row.
     id: u64,
+    early_first_segment: bool,
+}
+
+fn mark_stable(words: &mut [Word]) {
+    if words.first().is_some_and(|word| word.timing.is_some()) {
+        let stable_ms = Some(perf::now_ms());
+        for timing in words.iter_mut().filter_map(|word| word.timing.as_mut()) {
+            timing.stable_ms = stable_ms;
+        }
+    }
 }
 
 /// Hands the translator every segment of `row.words[..limit]` that is ready.
@@ -752,25 +827,36 @@ fn send_segments(
 ) {
     while row.sent < limit {
         let available = &row.words[row.sent..limit];
-        let end = match segment_break(available) {
+        let boundary = if !force && row.seq == 0 && row.early_first_segment {
+            early_segment_break(available).or_else(|| segment_break(available))
+        } else {
+            segment_break(available)
+        };
+        let end = match boundary {
             Some(end) => end,
             None if force => available.len() - 1,
             None => break,
         };
 
         let text = join(&available[..=end]);
+        let mut timing = available[end].timing;
         row.sent += end + 1;
         if text.is_empty() {
             continue;
         }
 
+        let queued_at = Instant::now();
+        if let Some(timing) = &mut timing {
+            timing.queued_ms = Some(perf::now_ms());
+        }
         let delivered = broadcast(
             subscribers,
             Caption {
                 line: row.id,
                 seq: row.seq,
                 text,
-                queued_at: Instant::now(),
+                queued_at,
+                timing,
             },
         );
         if !delivered {
@@ -796,7 +882,13 @@ fn close_rows(
         // On a forced close the whole phrase is already in hand, so a break
         // that would leave two words behind is not worth taking - they would go
         // out as a row of their own.
-        if force && (1..MIN_WORDS_PER_LINE).contains(&(row.words.len() - end - 1)) {
+        let trailing = &row.words[end + 1..];
+        if force
+            && !trailing.is_empty()
+            && at_content_size(trailing, MIN_WORDS_PER_LINE, 2)
+                .next()
+                .is_none()
+        {
             break;
         }
         finish_row(
@@ -841,6 +933,7 @@ fn finish_row(
 
     let segments = row.seq;
     let text = join(&row.words[..count]);
+    let timing = row.words[count - 1].timing;
     row.words.drain(..count);
     row.sent = row.sent.saturating_sub(count);
     row.seq = 0;
@@ -856,12 +949,17 @@ fn finish_row(
             segments,
             text: text.clone(),
             tentative: String::new(),
+            tentative_separator: "",
             is_final: true,
             inference_ms,
             window_seconds,
+            timing,
         },
     );
     history.push(text);
+    if history.len() > 3 {
+        history.remove(0);
+    }
     row.id += 1;
 }
 
@@ -874,6 +972,29 @@ fn segment_break(words: &[Word]) -> Option<usize> {
         MIN_SEGMENT_CLAUSE_WORDS,
         MAX_SEGMENT_WORDS,
     )
+}
+
+fn early_segment_break(words: &[Word]) -> Option<usize> {
+    let sentence = boundary_at_or_after(words, EARLY_SEGMENT_SENTENCE_WORDS, |word| {
+        safe_early_boundary(word) && ends_sentence(std::slice::from_ref(word))
+    });
+    let clause = boundary_at_or_after(words, EARLY_SEGMENT_CLAUSE_WORDS, |word| {
+        safe_early_boundary(word) && ends_clause(&word.text)
+    });
+    [sentence, clause].into_iter().flatten().min()
+}
+
+fn safe_early_boundary(word: &Word) -> bool {
+    if !word.boundary_confirmed {
+        return false;
+    }
+    let mut content = word.text.chars().rev().filter(|c| c.is_alphanumeric());
+    let Some(last) = content.next() else {
+        return false;
+    };
+    // Let the longer segment handle ambiguous decimal stops and initials.
+    !last.is_numeric()
+        && (terminal_punctuation(&word.text) != Some('.') || content.next().is_some())
 }
 
 /// Index of the last word of the next caption, if the committed text has
@@ -909,7 +1030,11 @@ fn boundary_of(
         (Some(a), Some(b)) => Some(a.min(b)),
         (found, other) => found.or(other),
     }
-    .or_else(|| (words.len() >= max_words).then_some(max_words - 1))
+    .or_else(|| {
+        at_content_size(words, max_words, 3)
+            .next()
+            .map(|(index, _)| index)
+    })
 }
 
 /// The first word past a minimum length that satisfies `is_boundary`.
@@ -918,19 +1043,33 @@ fn boundary_at_or_after(
     min_words: usize,
     is_boundary: impl Fn(&Word) -> bool,
 ) -> Option<usize> {
-    words
-        .iter()
-        .enumerate()
-        .skip(min_words.saturating_sub(1))
+    at_content_size(words, min_words, 2)
         .find(|(_, word)| is_boundary(word))
         .map(|(index, _)| index)
+}
+
+/// A grapheme is a smaller unit than a space-delimited word. Allow longer
+/// runs of graphemes before cutting phrases without spaces.
+fn at_content_size(
+    words: &[Word],
+    min_words: usize,
+    graphemes_per_word: usize,
+) -> impl Iterator<Item = (usize, &Word)> {
+    let mut size = 0;
+    words.iter().enumerate().skip_while(move |(_, word)| {
+        size += if word.compact { 1 } else { graphemes_per_word };
+        size < min_words * graphemes_per_word
+    })
 }
 
 /// Whether a word closes a clause. A dash is left out deliberately: whisper
 /// uses it for hesitation as often as for punctuation, and cutting on it splits
 /// mid-thought.
 fn ends_clause(text: &str) -> bool {
-    text.trim_end().ends_with([',', ';', ':'])
+    matches!(
+        terminal_punctuation(text.trim_end()),
+        Some(',' | ';' | ':' | '、' | '，' | '；' | '：' | '،' | '؛')
+    )
 }
 
 /// Removes the leading words of a hypothesis that repeat the end of what has
@@ -959,11 +1098,7 @@ fn drop_repeat_of(recent: &[Word], hypothesis: Vec<Word>, captioned_until: f64) 
         }
         let tail = &recent[recent.len() - overlap..];
         let head = &hypothesis[..overlap];
-        if tail
-            .iter()
-            .zip(head)
-            .all(|(a, b)| same_word(&a.text, &b.text))
-        {
+        if tail.iter().zip(head).all(|(a, b)| same_spoken_unit(a, b)) {
             return hypothesis[overlap..].to_vec();
         }
     }
@@ -977,19 +1112,6 @@ fn remember(recent: &mut Vec<Word>, words: &[Word]) {
     if recent.len() > RECENT_WORDS {
         recent.drain(..recent.len() - RECENT_WORDS);
     }
-}
-
-/// Two renderings of the same spoken word. Whisper moves punctuation and
-/// capitalization around between windows even when it heard the same thing.
-fn same_word(a: &str, b: &str) -> bool {
-    let letters = |text: &str| -> String {
-        text.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(|c| c.to_lowercase())
-            .collect()
-    };
-    let (a, b) = (letters(a), letters(b));
-    !a.is_empty() && a == b
 }
 
 /// Hands a segment to every downstream stage. A stage that has fallen behind
@@ -1046,14 +1168,17 @@ fn ends_sentence(words: &[Word]) -> bool {
     };
     let text = last.text.trim_end();
 
-    if text.ends_with(['!', '?', '…']) {
+    if matches!(
+        terminal_punctuation(text),
+        Some('!' | '?' | '…' | '。' | '．' | '！' | '？' | '؟' | '।' | '॥')
+    ) {
         return true;
     }
-    if !text.ends_with('.') {
+    if terminal_punctuation(text) != Some('.') {
         return false;
     }
 
-    let core = text.trim_end_matches('.');
+    let core = text.trim_end_matches(|c| matches!(c, '.' | '"' | '\'' | '”' | '’' | '»'));
     let letters: String = core
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -1076,6 +1201,7 @@ fn transcribe(
     prompt: &str,
     threads: i32,
     audio_ctx_frames: i32,
+    split_compact: bool,
 ) -> Result<Vec<Word>, AsrError> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_n_threads(threads);
@@ -1100,7 +1226,10 @@ fn transcribe(
 
     state.full(params, samples)?;
 
-    let mut words = WordBuilder::default();
+    let mut words = WordBuilder {
+        split_compact,
+        ..WordBuilder::default()
+    };
     for index in 0..state.full_n_segments() {
         let Some(segment) = state.get_segment(index) else {
             continue;
@@ -1124,13 +1253,15 @@ fn transcribe(
     Ok(words.finish())
 }
 
-/// A leading space starts a new word. Join the raw pieces before decoding
-/// because a single Japanese or Cyrillic character can span multiple tokens.
+/// Join raw pieces before decoding because a single character can span
+/// multiple Whisper tokens. Keep token ends for splitting compact scripts.
 #[derive(Default)]
 struct WordBuilder {
     words: Vec<Word>,
     bytes: Vec<u8>,
     end: f64,
+    token_ends: Vec<(usize, f64)>,
+    split_compact: bool,
 }
 
 impl WordBuilder {
@@ -1144,6 +1275,9 @@ impl WordBuilder {
         }
         self.bytes.extend_from_slice(piece);
         self.end = end;
+        if self.split_compact {
+            self.token_ends.push((self.bytes.len(), end));
+        }
     }
 
     fn finish(mut self) -> Vec<Word> {
@@ -1152,15 +1286,86 @@ impl WordBuilder {
     }
 
     fn finish_word(&mut self) {
+        if self.bytes.is_empty() {
+            return;
+        }
         let text = String::from_utf8_lossy(&self.bytes);
-        if !text.trim().is_empty() {
+        let last_end = self.end;
+        if self.split_compact && text.chars().any(uses_compact_units) {
+            let mut offset = 0;
+            for part in text.split_inclusive(char::is_whitespace) {
+                let span = part.trim_end_matches(char::is_whitespace);
+                if !span.is_empty() {
+                    split_spoken_units(span, |start, stop, compact| {
+                        let end = if matches!(text, std::borrow::Cow::Borrowed(_)) {
+                            let index = self
+                                .token_ends
+                                .partition_point(|&(position, _)| position < offset + stop);
+                            self.token_ends.get(index).map_or(last_end, |end| end.1)
+                        } else {
+                            last_end
+                        };
+                        self.words.push(Word {
+                            text: span[start..stop].to_string(),
+                            end,
+                            compact,
+                            joins_previous: start != 0,
+                            ..Word::default()
+                        });
+                    });
+                }
+                offset += part.len();
+            }
+        } else if !text.trim().is_empty() {
             self.words.push(Word {
                 text: text.trim_start().to_string(),
-                end: self.end,
+                end: last_end,
+                ..Word::default()
             });
         }
+        self.token_ends.clear();
         self.bytes.clear();
     }
+}
+
+fn split_spoken_units(span: &str, mut emit: impl FnMut(usize, usize, bool)) {
+    if !span.chars().any(uses_compact_units) {
+        emit(0, span.len(), false);
+        return;
+    }
+
+    let mut start = 0;
+    let mut compact = false;
+    for (index, grapheme) in span.grapheme_indices(true) {
+        let next_compact = grapheme.chars().next().is_some_and(uses_compact_units);
+        if index > start
+            && (next_compact || (compact && !grapheme.chars().all(is_suffix_punctuation)))
+        {
+            emit(start, index, compact);
+            start = index;
+        }
+        if index == start {
+            compact = next_compact;
+        }
+    }
+    emit(start, span.len(), compact);
+}
+
+/// Scripts commonly written without a space between each word. Other text,
+/// including adjacent Latin names and numbers, stays grouped as written.
+fn uses_compact_units(c: char) -> bool {
+    c.is_alphabetic()
+        && matches!(
+            c,
+            '\u{0e00}'..='\u{0eff}' // Thai and Lao
+                | '\u{1000}'..='\u{109f}' // Myanmar
+                | '\u{1780}'..='\u{17ff}' // Khmer
+                | '\u{3040}'..='\u{30ff}' // Kana
+                | '\u{31f0}'..='\u{31ff}' // Katakana extensions
+                | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+                | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}' // Han
+                | '\u{ff66}'..='\u{ff9f}' // Halfwidth Katakana
+        )
 }
 
 struct Speech {
@@ -1239,11 +1444,11 @@ fn prompt_from(history: &[String], committed: &[Word]) -> String {
     for line in history.iter().rev().take(3) {
         words.extend(line.split_whitespace());
     }
-    let mut text: Vec<&str> = words.into_iter().collect();
-    text.extend(committed.iter().map(|w| w.text.trim()));
+    let committed = join(committed);
+    words.extend(committed.split_whitespace());
 
-    let start = text.len().saturating_sub(PROMPT_WORDS);
-    text[start..].join(" ").trim().to_string()
+    let start = words.len().saturating_sub(PROMPT_WORDS);
+    words[start..].join(" ")
 }
 
 fn is_special(bytes: &[u8]) -> bool {
@@ -1263,7 +1468,10 @@ fn recommended_threads() -> i32 {
     cores.saturating_sub(2).clamp(2, 8) as i32
 }
 
-fn emit(app: &AppHandle, event: TranscriptEvent) {
+fn emit(app: &AppHandle, mut event: TranscriptEvent) {
+    if let Some(timing) = &mut event.timing {
+        timing.emitted_ms = Some(perf::now_ms());
+    }
     let _ = app.emit(TRANSCRIPT_EVENT, event);
 }
 
@@ -1293,7 +1501,10 @@ mod tests {
     }
 
     fn words_from_tokens(tokens: &[(&[u8], f64)]) -> Vec<Word> {
-        let mut words = WordBuilder::default();
+        let mut words = WordBuilder {
+            split_compact: true,
+            ..WordBuilder::default()
+        };
         for &(piece, end) in tokens {
             words.push(piece, end);
         }
@@ -1321,10 +1532,12 @@ mod tests {
             Word {
                 text: "four".into(),
                 end: 1.0,
+                ..Word::default()
             },
             Word {
                 text: "five".into(),
                 end: 1.2,
+                ..Word::default()
             },
         ];
 
@@ -1386,19 +1599,75 @@ mod tests {
             (b"\xb0", 0.7),
         ];
 
-        assert_eq!(
-            words_from_tokens(tokens),
-            [
-                Word {
-                    text: "東京".into(),
-                    end: 0.4,
-                },
-                Word {
-                    text: "Жа".into(),
-                    end: 0.7,
-                },
-            ],
-        );
+        let words = words_from_tokens(tokens);
+        assert_eq!(join(&words), "東京 Жа");
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0].end, 0.3);
+        assert_eq!(words[1].end, 0.4);
+        assert_eq!(words[2].end, 0.7);
+    }
+
+    #[test]
+    fn compact_script_keeps_graphemes_numbers_and_native_punctuation() {
+        let text = "か\u{3099}日本で12.5万円、台北へ。";
+        let words = words_from_tokens(&[(text.as_bytes(), 2.0)]);
+        assert_eq!(join(&words), text);
+        assert_eq!(words[0].text, "か\u{3099}");
+        assert!(words.iter().any(|word| word.text == "12.5"));
+        assert!(words.iter().any(|word| word.text == "円、"));
+        assert!(ends_sentence(&words));
+        assert_eq!(separator("台", words.last().unwrap()), "");
+    }
+
+    #[test]
+    fn default_compact_script_keeps_the_recognition_phrase_together() {
+        let mut builder = WordBuilder::default();
+        builder.push("東京".as_bytes(), 0.3);
+        builder.push("都の天気です。".as_bytes(), 1.0);
+        let words = builder.finish();
+        assert_eq!(words.len(), 1);
+        assert_eq!(join(&words), "東京都の天気です。");
+        assert_eq!(words[0].end, 1.0);
+    }
+
+    #[test]
+    fn compact_scripts_can_commit_the_prefix_of_a_growing_hypothesis() {
+        let first = words_from_tokens(&[("この会議".as_bytes(), 1.0)]);
+        let next = words_from_tokens(&[("この会議では".as_bytes(), 1.5)]);
+        let mut agreement = LocalAgreement::new();
+        agreement.advance(&first);
+        assert_eq!(join(&agreement.advance(&next)), "この会議");
+
+        let first = words_from_tokens(&[("か".as_bytes(), 1.0)]);
+        let next = words_from_tokens(&[("か\u{3099}".as_bytes(), 1.0)]);
+        agreement.reset();
+        agreement.advance(&first);
+        assert!(agreement.advance(&next).is_empty());
+    }
+
+    #[test]
+    fn early_segment_requires_the_same_punctuation_on_both_passes() {
+        let first = words_of("yes absolutely");
+        let next = words_of("yes absolutely.");
+        let mut agreement = LocalAgreement::new();
+        agreement.advance(&first);
+        assert_eq!(early_segment_break(&agreement.advance(&next)), None);
+
+        agreement.reset();
+        agreement.advance(&next);
+        let stable = agreement.advance(&next);
+        assert_eq!(early_segment_break(&stable), Some(1));
+        assert_eq!(segment_break(&stable), None);
+    }
+
+    #[test]
+    fn a_number_or_initial_does_not_trigger_early_translation() {
+        for text in ["It was 12.", "Report from A."] {
+            let words = words_of(text);
+            let mut agreement = LocalAgreement::new();
+            agreement.advance(&words);
+            assert_eq!(early_segment_break(&agreement.advance(&words)), None);
+        }
     }
 
     #[test]
@@ -1420,6 +1689,7 @@ mod tests {
                 .map(|(i, text)| Word {
                     text: text.to_string(),
                     end: i as f64 * 0.3,
+                    ..Word::default()
                 })
                 .collect();
 
@@ -1435,6 +1705,7 @@ mod tests {
             .map(|(i, text)| Word {
                 text: text.to_string(),
                 end: i as f64 * 0.3,
+                ..Word::default()
             })
             .collect();
 
@@ -1447,6 +1718,7 @@ mod tests {
             .map(|(i, word)| Word {
                 text: word.to_string(),
                 end: i as f64 * 0.3,
+                ..Word::default()
             })
             .collect()
     }
@@ -1677,10 +1949,12 @@ mod tests {
             Word {
                 text: "Friday,".into(),
                 end: 0.3,
+                ..Word::default()
             },
             Word {
                 text: "morning".into(),
                 end: 0.7,
+                ..Word::default()
             },
         ];
 
@@ -1755,6 +2029,7 @@ mod tests {
             .map(|(i, text)| Word {
                 text: text.to_string(),
                 end: i as f64 * 0.3,
+                ..Word::default()
             })
             .collect();
 

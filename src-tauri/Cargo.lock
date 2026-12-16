@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "marswind"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2382,6 +2382,7 @@ dependencies = [
  "tauri-plugin-opener",
  "thiserror 2.0.19",
  "tokio",
+ "unicode-segmentation",
  "whisper-rs",
 ]
 

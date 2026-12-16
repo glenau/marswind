@@ -34,6 +34,10 @@ impl AudioRing {
         self.filled
     }
 
+    pub fn end_position(&self) -> u64 {
+        self.end
+    }
+
     pub fn is_empty(&self) -> bool {
         self.filled == 0
     }

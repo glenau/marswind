@@ -7,10 +7,9 @@ standard metric when there is one reference and the target is a
 morphologically rich language, where word-level metrics punish a correct
 translation for choosing a different case ending.
 
-Latency is reported against an estimate of when each line was spoken. The
-fixtures are synthesised at a constant rate, so the position of a line's words
-in the transcript maps to a time in the clip; that estimate is what makes an
-end-to-end number possible at all, since the log only knows when text appeared.
+Profiled live runs also time caption events against audio sample positions and
+match them to WebView frame estimates. The older reference-position estimate is
+kept for comparing historical results.
 
 Prints a JSON object to stdout and a readable breakdown to stderr.
 
@@ -137,6 +136,8 @@ VAD_REUSE = re.compile(r"whisper_vad_detect_speech: reused (\d+) of (\d+) VAD ch
 ASR_LOG = re.compile(r"^\[.*\b(DEBUG|INFO|WARN)\s+\S+::asr\]\s+(.*)")
 INFERENCE = re.compile(r"^inference=(\d+)ms\b")
 SKIPPED_SEGMENT = re.compile(r"^translation is behind; skipped segment \d+\.\d+\b")
+SKIPPED_TOTAL = re.compile(r"^SELFTEST translation skips=(\d+)\b")
+TRANSLATION_TARGET = re.compile(r"^SELFTEST translate model=\S+ target=(\S+)")
 
 
 def read_log(path):
@@ -144,10 +145,26 @@ def read_log(path):
     partial_times = []
     asr_passes, vad_passes, vad_wall, mt_queues = [], [], [], []
     diagnostics = {}
+    native_events, frames = {}, {}
+    skipped_total = None
     vad_total = 0.0
     vad_reused, vad_chunks = 0, 0
     for line in open(path, errors="replace"):
-        if match := PHRASE.search(line):
+        if line.startswith(("PERF event ", "PERF frame ")):
+            _, kind, data = line.split(" ", 2)
+            record = json.loads(data)
+            key = (record["stage"], record["line"], record.get("seq"))
+            if kind == "event":
+                native_events.setdefault(key, record["timing"])
+            else:
+                frames.setdefault(key, record)
+        elif line.startswith("SELFTEST unpaced PCM"):
+            diagnostics["pcm_replay"] = True
+        elif match := SKIPPED_TOTAL.match(line):
+            skipped_total = int(match.group(1))
+        elif match := TRANSLATION_TARGET.match(line):
+            diagnostics["target_language"] = match.group(1)
+        elif match := PHRASE.search(line):
             phrases.append((float(match.group(1)), int(match.group(2)), match.group(3)))
         elif match := PARTIAL.search(line):
             if match.group(2).strip() or match.group(3).strip():
@@ -217,6 +234,9 @@ def read_log(path):
     if vad_chunks:
         diagnostics["vad_reused_chunks"] = vad_reused
         diagnostics["vad_chunks"] = vad_chunks
+    if skipped_total is not None:
+        diagnostics["translation_skipped_segments"] = skipped_total
+    diagnostics.update(performance_statistics(native_events, frames))
     text_times = partial_times + [time for time, _, text in phrases if text.strip()]
     # The self-test emits 0.00 for text received before its playback clock starts.
     first_asr_text = min((time for time in text_times if time > 0), default=None)
@@ -226,10 +246,7 @@ def read_log(path):
 
 
 def median(values):
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[len(ordered) // 2]
+    return statistics.median(values) if values else None
 
 
 def stage_timings(stage, values):
@@ -242,6 +259,47 @@ def stage_timings(stage, values):
         f"{stage}_p95_ms": p95,
         f"{stage}_total_ms": sum(values),
     }
+
+
+def performance_statistics(events, frames):
+    """Use each segment's own timing and ignore captions that were off-screen."""
+    series = {}
+
+    def add(name, value):
+        if isinstance(value, (int, float)):
+            series.setdefault(name, []).append(value)
+
+    def delta(name, end, start):
+        if isinstance(end, (int, float)) and isinstance(start, (int, float)):
+            add(name, end - start)
+
+    for (stage, line, seq), timing in events.items():
+        audio_end = timing.get("audioEndMs")
+        if stage == "mt_final":
+            delta("audio_to_mt_queued", timing.get("queuedMs"), audio_end)
+            delta("stable_to_mt_queued", timing.get("queuedMs"), timing.get("stableMs"))
+            delta("mt_queue_trace", timing.get("startedMs"), timing.get("queuedMs"))
+            for name in ("tokenizeMs", "prefillMs", "firstTokenMs", "decodeMs"):
+                add(f"mt_worker_{name[:-2]}", (timing.get("worker") or {}).get(name))
+            if ("mt_first", line, seq) not in events:
+                delta("audio_to_mt_first_event", timing.get("firstVisibleMs"), audio_end)
+        stamp = timing.get({"mt_first": "firstVisibleMs", "mt_final": "finishedMs"}.get(stage, "emittedMs"))
+        delta(f"audio_to_{stage}_event", stamp, audio_end)
+
+    for (stage, line, seq), frame in frames.items():
+        timing = events.get((stage, line, seq), {})
+        if not timing and stage == "mt_first":
+            timing = events.get(("mt_final", line, seq), {})
+        field = {"mt_first": "firstVisibleMs", "mt_final": "finishedMs"}.get(stage, "emittedMs")
+        stamp = frame.get("eventAtMs", timing.get(field))
+        audio_end = frame.get("audioEndMs", timing.get("audioEndMs"))
+        delta(f"audio_to_{stage}_frame", frame.get("frameAtMs"), audio_end)
+        delta(f"{stage}_ipc", frame.get("receivedAtMs"), stamp)
+        delta(f"{stage}_dom", frame.get("domAtMs"), frame.get("receivedAtMs"))
+        delta(f"{stage}_frame_wait", frame.get("frameAtMs"), frame.get("domAtMs"))
+        add("webview_clock_error", frame.get("clockErrorMs"))
+
+    return {key: value for stage, values in series.items() for key, value in stage_timings(stage, values).items()}
 
 
 # --------------------------------------------------------------------- timing
@@ -296,6 +354,8 @@ def main():
         duration = clip.getnframes() / clip.getframerate()
 
     phrases, units, translating, translated, diagnostics = read_log(args.log)
+    if diagnostics.get("target_language", "ru") != "ru":
+        russian = ""
 
     hypothesis_text = " ".join(text for _, _, text in phrases)
     hypothesis = tokenize(hypothesis_text)
@@ -329,7 +389,7 @@ def main():
     # End-to-end: from the moment a line finished being spoken to the moment its
     # first translated word was on screen. This is the number the reader feels.
     spoken = []
-    if reference and metadata.get("estimate_spoken", True):
+    if reference and metadata.get("estimate_spoken", True) and not diagnostics.get("pcm_replay"):
         spoken = spoken_estimate(reference, [text for _, _, text in phrases], duration)
     asr_lag = [t - estimate for (t, _, _), estimate in zip(phrases, spoken)]
     result["asr_lag_median"] = median(asr_lag)
@@ -356,7 +416,9 @@ def main():
     starts = sorted(shown.values())
     result["first_subtitle"] = starts[0] if starts else None
     result["refresh_median"] = median([b - a for a, b in zip(starts, starts[1:])])
-    result["tail_lag"] = (translated[-1]["t"] - duration) if translated else None
+    result["tail_lag"] = (
+        translated[-1]["t"] - duration if translated and not diagnostics.get("pcm_replay") else None
+    )
     result.update(diagnostics)
 
     print(json.dumps(result, ensure_ascii=False))
@@ -384,6 +446,9 @@ def main():
             f"VAD passes {diagnostics['vad_pass_count']}"
             f" (p50 {diagnostics['vad_pass_p50_ms']:.1f} ms, p95 {diagnostics['vad_pass_p95_ms']:.1f} ms)"
         )
+    for name in ("audio_to_mt_queued", "audio_to_mt_first_event", "audio_to_mt_first_frame"):
+        if f"{name}_p50_ms" in diagnostics:
+            details.append(f"{name} p50 {diagnostics[f'{name}_p50_ms']:.1f} ms")
     for key in ("capture_dropped_samples", "downstream_dropped_blocks", "downstream_dropped_samples",
                 "recognition_model_load_ms", "recognition_injected_delay_ms", "translation_model_load_ms",
                 "translation_skipped_segments"):

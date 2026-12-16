@@ -82,8 +82,14 @@ pub fn cancel_download(store: State<'_, Arc<ModelStore>>, model_id: String) {
 }
 
 #[tauri::command]
-pub fn remove_model(store: State<'_, Arc<ModelStore>>, model_id: String) -> Result<(), ModelError> {
-    store.remove(&model_id)
+pub fn remove_model(
+    store: State<'_, Arc<ModelStore>>,
+    translation: State<'_, TranslationEngine>,
+    model_id: String,
+) -> Result<(), ModelError> {
+    store.remove(&model_id)?;
+    translation.evict_idle_model(&model_id);
+    Ok(())
 }
 
 #[tauri::command]

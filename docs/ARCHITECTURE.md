@@ -69,7 +69,8 @@ Whisper receives overlapping audio windows. The normal cadence requires at
 least 500 ms of new audio between passes. LocalAgreement-2 commits words
 when consecutive hypotheses agree. The interface renders the unstable tail
 as draft text. The last two words of a hypothesis stay provisional until
-there is more evidence or the phrase closes.
+there is more evidence or the phrase closes. Recognition keeps the model's
+word boundaries and original spacing when it groups a phrase.
 
 Committed audio is trimmed using timestamps from the current window.
 Recognition retains a short overlap to protect words at the boundary, and
@@ -128,11 +129,18 @@ decodes the remaining prompt, always including at least its final token
 to produce logits. History grows to a character budget, then trims back to
 the last two pairs. The app uses automatic Metal offload on macOS.
 
-The sidecar buffers split UTF-8 characters and emits visible text
-incrementally at word boundaries. It holds back partial control markers and
+The sidecar buffers split UTF-8 characters and emits visible text at word
+boundaries or after complete graphemes in scripts commonly written without
+spaces. It holds back partial control markers and
 reasoning text. The app forwards the accumulated visible prefix through
 `translate://partial`, then emits the finished segment through
 `translate://line`. History records finished segments.
+
+On machines with at least 16 GiB of RAM, Stop can retain one idle translator
+with weights up to 3 GiB for 20 seconds. The worker clears its KV cache and
+the next session starts with fresh context. Stop cancels a worker that is
+loading or generating. Expiry, model removal, a change of model, memory
+pressure on macOS, and Quit release a retained worker.
 
 [Model catalog and selection](MODELS.md) · [Performance measurements](PERFORMANCE.md)
 

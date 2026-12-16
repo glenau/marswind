@@ -16,7 +16,7 @@ use std::time::Instant;
 use llama_cpp_2::llama_backend::LlamaBackend;
 
 use engine::LlmTranslator;
-use protocol::{Chunk, Ready, Request, Response};
+use protocol::{Chunk, Command, Control, Ready, ResetReply, Response, WorkerTiming};
 
 fn main() {
     if let Err(message) = run() {
@@ -53,8 +53,16 @@ fn run() -> Result<(), String> {
             continue;
         }
 
-        let request: Request = match serde_json::from_str(&line) {
-            Ok(request) => request,
+        let request = match serde_json::from_str(&line) {
+            Ok(Command::Translate(request)) => request,
+            Ok(Command::Control {
+                id,
+                command: Control::Reset,
+            }) => {
+                translator.reset();
+                emit(&ResetReply { id, reset: true });
+                continue;
+            }
             Err(e) => {
                 eprintln!("marswind-translator: malformed request: {e}");
                 continue;
@@ -62,6 +70,7 @@ fn run() -> Result<(), String> {
         };
 
         let started = Instant::now();
+        let mut timing = request.profile.then(WorkerTiming::default);
         // Each piece goes out as it is generated, so the subtitle grows instead
         // of appearing whole a few seconds later.
         let id = request.id;
@@ -76,18 +85,21 @@ fn run() -> Result<(), String> {
             &request.history,
             &request.target,
             &mut on_delta,
+            timing.as_mut(),
         ) {
             Ok(text) => Response {
                 id: request.id,
                 text: Some(text),
                 error: None,
                 ms: started.elapsed().as_millis() as u64,
+                timing,
             },
             Err(error) => Response {
                 id: request.id,
                 text: None,
                 error: Some(error),
                 ms: started.elapsed().as_millis() as u64,
+                timing,
             },
         };
 

@@ -18,6 +18,7 @@ import type {
   TranslationEvent,
   TranslationPartialEvent,
 } from "./api";
+import { createCaptionFrameTrace, type PerformanceViewport } from "./performance";
 
 export type CaptionLine = {
   id: number;
@@ -25,6 +26,7 @@ export type CaptionLine = {
   text: string;
   /** Recognized words that may still be revised. */
   tentative: string;
+  tentativeSeparator: string;
   /** Recognition has finished this row. */
   done: boolean;
   /** How many segments this row was cut into. Known once the row is final. */
@@ -72,6 +74,8 @@ export function createCaptions(limit = 300) {
   let translationMs = $state(0);
   let firstWordMs = $state(0);
   let unlisten: UnlistenFn[] = [];
+  let listening = false;
+  let trace: Awaited<ReturnType<typeof createCaptionFrameTrace>>;
 
   function find(id: number) {
     return lines.find((line) => line.id === id);
@@ -86,6 +90,7 @@ export function createCaptions(limit = 300) {
       id,
       text: "",
       tentative: "",
+      tentativeSeparator: " ",
       done: false,
       expected: 0,
       segments: [],
@@ -93,34 +98,61 @@ export function createCaptions(limit = 300) {
       live: null,
     };
     lines.push(line);
-    return line;
+    return lines[lines.length - 1];
   }
 
-  async function start() {
+  async function start(viewport: PerformanceViewport) {
+    listening = true;
+    void createCaptionFrameTrace(viewport).then((active) => {
+      if (listening) trace = active;
+      else active?.stop();
+    });
+
     unlisten.push(
       await listen<TranscriptEvent>("asr://transcript", (event) => {
-        const { line, segments, text, tentative, final, inferenceMs } = event.payload;
+        const received = trace?.receive();
+        const { line, segments, text, tentative, tentativeSeparator, final, inferenceMs, timing } = event.payload;
         recognitionMs = inferenceMs;
         if (!text && !tentative) return;
 
         const existing = ensure(line);
         existing.text = text;
         existing.tentative = tentative;
+        existing.tentativeSeparator = tentativeSeparator ?? " ";
         existing.done = final;
         existing.expected = segments;
 
-        if (lines.length > limit) lines = lines.slice(-limit);
+        if (lines.length > limit) {
+          lines = lines.slice(-limit);
+          trace?.pruneBefore(lines[0].id);
+        }
+
+        if (trace && received !== undefined) {
+          if (tentative) {
+            trace.mark("asr_draft", line, null, received, () => existing.tentative.startsWith(tentative), timing);
+          }
+          if (text) {
+            trace.mark("asr_stable", line, null, received, () => existing.text.startsWith(text), timing);
+          }
+        }
       }),
     );
 
     unlisten.push(
       await listen<TranslationPartialEvent>("translate://partial", (event) => {
-        const { line, seq, text } = event.payload;
+        const received = trace?.receive();
+        const { line, seq, text, timing } = event.payload;
         const existing = ensure(line);
         // The finished text for this segment is already in; a partial arriving
         // after it is stale.
         if (existing.segments[seq]) return;
         existing.live = { seq, text };
+        if (trace && received !== undefined && text.trim()) {
+          trace.mark("mt_first", line, seq, received, () => {
+            const current = existing.segments[seq] ?? (existing.live?.seq === seq ? existing.live.text : "");
+            return current.startsWith(text);
+          }, timing);
+        }
       }),
     );
 
@@ -135,18 +167,27 @@ export function createCaptions(limit = 300) {
 
     unlisten.push(
       await listen<TranslationEvent>("translate://line", (event) => {
-        const { line, seq, text, translationMs: total, firstWordMs: first } = event.payload;
+        const received = trace?.receive();
+        const { line, seq, text, translationMs: total, firstWordMs: first, timing } = event.payload;
         translationMs = total;
         firstWordMs = first;
 
         const existing = ensure(line);
         existing.segments[seq] = text;
         if (existing.live?.seq === seq) existing.live = null;
+        if (trace && received !== undefined && text.trim()) {
+          const isCurrent = () => existing.segments[seq] === text;
+          trace.mark("mt_first", line, seq, received, isCurrent, timing);
+          trace.mark("mt_final", line, seq, received, isCurrent, timing);
+        }
       }),
     );
   }
 
   function stop() {
+    listening = false;
+    trace?.stop();
+    trace = undefined;
     unlisten.forEach((fn) => fn());
     unlisten = [];
   }

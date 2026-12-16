@@ -92,6 +92,23 @@ Whisper encoder frames, VAD call time and reused chunks. `--profile` adds audio
 resampling timing and a `*.profile` JSON file per run with separate app and
 worker CPU and RSS samples and whole-device GPU activity when available.
 
+Profiled runs also report the time from the model's estimated end of each
+recognized audio segment to queueing, the first translation event, and the
+first WebView frame estimate. The audio clock is anchored to delivery of
+resampled samples. A visible caption records event receipt, DOM update, and
+the following frame opportunity, with browser clock uncertainty. Keep the
+transcript visible for frame samples. Hidden or off-screen rows leave backend
+timings only. Worker timings distinguish prompt tokenization, prefill, and
+generation. The structured `PERF` records contain timings and identifiers.
+The self-test logs and saved history also contain the recognized and
+translated text.
+
+For faster comparisons, `--pcm` feeds mono signed 16-bit, 16 kHz WAV files
+straight to recognition in fixed blocks and appends two seconds of silence.
+It uses the same recognition and translation logic without real-time playback.
+Use it to compare output and work performed. Measure user-facing timing with
+live Core Audio playback.
+
 | Self-test setting | Comparison |
 | --- | --- |
 | `MARSWIND_SELFTEST_FLASH_ATTENTION=0` or `1` | Disable or enable Flash Attention |
@@ -99,6 +116,10 @@ worker CPU and RSS samples and whole-device GPU activity when available.
 | `MARSWIND_SELFTEST_AUDIO_CONTEXT=conservative`, `balanced` or `compact` | Force a shorter context on a build without Core ML |
 | `MARSWIND_SELFTEST_VAD_PREFIX=0` | Disable CPU VAD prefix reuse on Apple Silicon |
 | `MARSWIND_SELFTEST_MT_GPU_LAYERS=0` | Use CPU-only translation |
+| `MARSWIND_SELFTEST_SEGMENTS=early` or `legacy` | Compare experimental earlier punctuation boundaries with the standard segment policy |
+| `MARSWIND_SELFTEST_FLUSH_MS=500` | Compare a shorter end-of-phrase pause with the standard 700 ms |
+| `MARSWIND_SELFTEST_COMPACT_ASR=1` | Compare experimental grapheme recognition units in scripts written without spaces |
+| `MARSWIND_SELFTEST_MT_RETAIN=0` | Disable keeping an idle translation worker between sessions |
 
 Explicit shortened contexts bypass the normal Auto language check. In normal
 operation, the standard Metal build on Apple Silicon uses the shorter context
@@ -127,6 +148,11 @@ injected delay separately. Check the first recognized phrase against the
 start of the fixture and check both audio drop counters. Omit the delay to
 measure normal startup. Each run starts a fresh process, and filesystem caches
 can remain warm across runs.
+
+For back-to-back translation starts in one process, run the signed executable
+with `MARSWIND_SELFTEST=mt-restart`. It submits the same request in each session
+and compares the output and time from start to completion. Repeat with
+`MARSWIND_SELFTEST_MT_RETAIN=0` as a control.
 
 ```bash
 MARSWIND_SELFTEST_ASR_DELAY_MS=8000 MARSWIND_SELFTEST_LANGUAGE=en \

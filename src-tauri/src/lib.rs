@@ -3,6 +3,7 @@ pub mod audio;
 mod commands;
 pub mod history;
 pub mod models;
+mod perf;
 pub mod samples;
 mod selftest;
 pub mod translate;
@@ -82,6 +83,8 @@ pub fn run() {
             commands::playing_sample,
             commands::check_for_update,
             commands::download_update,
+            perf::performance_clock,
+            perf::report_performance_frames,
         ])
         .setup(|app| {
             // Without this the window can open behind whatever the user is
@@ -147,7 +150,7 @@ pub fn run() {
 /// It also means a session that was being recorded is written out rather than
 /// lost, which is what anyone closing the window in the middle of one expects.
 fn shut_down(app: &tauri::AppHandle) {
-    let _ = app.state::<TranslationEngine>().stop();
+    app.state::<TranslationEngine>().shutdown();
     let _ = app.state::<AsrEngine>().stop();
     let _ = app.state::<AudioEngine>().stop();
     app.state::<SamplePlayer>().stop();

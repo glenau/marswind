@@ -7,6 +7,7 @@
 //! translated in isolation.
 
 use std::path::Path;
+use std::time::Instant;
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
@@ -16,8 +17,9 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{AddBos, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::protocol::Pair;
+use crate::protocol::{Pair, WorkerTiming};
 
 /// Room for the instruction, a few captions of history and the answer.
 const CONTEXT_TOKENS: u32 = 2048;
@@ -81,6 +83,12 @@ pub struct LlmTranslator {
 }
 
 impl LlmTranslator {
+    pub fn reset(&mut self) {
+        self.cached.clear();
+        self.loaded
+            .with_dependent_mut(|_, context| context.clear_kv_cache());
+    }
+
     pub fn load(
         backend: &LlamaBackend,
         path: &Path,
@@ -135,16 +143,25 @@ impl LlmTranslator {
         history: &[Pair],
         target_language: &str,
         on_delta: &mut dyn FnMut(&str),
+        timing: Option<&mut WorkerTiming>,
     ) -> Result<String, String> {
+        let profile = timing.is_some();
+        let started = profile.then(Instant::now);
+        let mut timing = timing;
         let prompt = build_prompt(source, history, target_language, self.prompt_format);
 
         let cached = std::mem::take(&mut self.cached);
         let mut decoded: Vec<LlamaToken> = Vec::new();
 
         let result = self.loaded.with_dependent_mut(|model, context| {
+            let tokenizing = profile.then(Instant::now);
             let tokens = model
                 .str_to_token(&prompt, AddBos::Never)
                 .map_err(|e| e.to_string())?;
+            if let Some((timing, started)) = timing.as_deref_mut().zip(tokenizing) {
+                timing.tokenize_ms = elapsed_ms(started);
+                timing.prompt_tokens = tokens.len();
+            }
 
             let prompt_len = tokens.len();
             if prompt_len == 0 || prompt_len >= CONTEXT_TOKENS as usize {
@@ -175,7 +192,12 @@ impl LlmTranslator {
                     .add(*token, (reused + offset) as i32, &[0], offset == last)
                     .map_err(|e| e.to_string())?;
             }
+            let prefill = profile.then(Instant::now);
             context.decode(&mut batch).map_err(|e| e.to_string())?;
+            if let Some((timing, started)) = timing.as_deref_mut().zip(prefill) {
+                timing.prefill_ms = elapsed_ms(started);
+                timing.reused_tokens = reused;
+            }
             decoded = tokens;
 
             // Translation is not a creative task: sampling only adds ways to be
@@ -196,6 +218,12 @@ impl LlmTranslator {
                 let token = sampler.sample(context, -1);
                 if model.is_eog_token(token) {
                     break;
+                }
+                if let Some(timing) = timing.as_deref_mut() {
+                    if timing.output_tokens == 0 {
+                        timing.first_token_ms = started.map(elapsed_ms);
+                    }
+                    timing.output_tokens += 1;
                 }
                 sampler.accept(token);
 
@@ -225,7 +253,11 @@ impl LlmTranslator {
                 batch
                     .add(token, position as i32, &[0], true)
                     .map_err(|e| e.to_string())?;
+                let decoding = profile.then(Instant::now);
                 context.decode(&mut batch).map_err(|e| e.to_string())?;
+                if let Some((timing, started)) = timing.as_deref_mut().zip(decoding) {
+                    timing.decode_ms += elapsed_ms(started);
+                }
                 decoded.push(token);
             }
 
@@ -236,6 +268,10 @@ impl LlmTranslator {
         self.cached = if result.is_ok() { decoded } else { Vec::new() };
         result
     }
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
 }
 
 /// Everything the model may emit that must never reach the screen.
@@ -249,7 +285,8 @@ fn markers() -> &'static [&'static str] {
 /// Two things make this more than a running substring. A marker arrives one
 /// token at a time, so anything that could still become one is held back rather
 /// than shown and then taken away. And a half-generated word reads as a typo,
-/// so text is released a whole word at a time.
+/// so whitespace-delimited text is released a whole word at a time. Scripts
+/// that normally omit spaces can release completed graphemes as well.
 struct Stream {
     raw: String,
     /// Bytes of the visible text already handed to the caller.
@@ -274,11 +311,20 @@ impl Stream {
         }
 
         let fresh = &visible[self.emitted..];
-        let cut = fresh
+        let whitespace = fresh
             .char_indices()
             .rev()
             .find(|(_, c)| c.is_whitespace())
-            .map(|(index, c)| index + c.len_utf8())?;
+            .map(|(index, c)| index + c.len_utf8());
+        // The last grapheme may still receive a combining mark or variation
+        // selector from the next token.
+        let grapheme = fresh
+            .grapheme_indices(true)
+            .rev()
+            .skip(1)
+            .find(|(_, unit)| unit.starts_with(is_unspaced_letter))
+            .map(|(index, unit)| index + unit.len());
+        let cut = whitespace.max(grapheme)?;
 
         let delta = fresh[..cut].to_string();
         self.emitted += cut;
@@ -299,8 +345,31 @@ impl Stream {
         let text = text.trim_start();
         // A quoted answer has its quotes stripped at the end; showing one and
         // removing it later is worse than never showing it.
-        text.strip_prefix('"').unwrap_or(text).to_string()
+        if let Some(inner) = text.strip_prefix('"') {
+            return inner
+                .trim_end()
+                .strip_suffix('"')
+                .unwrap_or(inner)
+                .to_string();
+        }
+        text.to_string()
     }
+}
+
+/// Match the script in the generated text so mixed-script subtitles keep the
+/// usual word boundaries for Latin or Cyrillic names and phrases.
+fn is_unspaced_letter(c: char) -> bool {
+    c.is_alphabetic()
+        && matches!(
+            c,
+            '\u{0e00}'..='\u{0eff}' // Thai and Lao
+                | '\u{1000}'..='\u{109f}' | '\u{a9e0}'..='\u{a9ff}' | '\u{aa60}'..='\u{aa7f}' // Myanmar
+                | '\u{1780}'..='\u{17ff}' // Khmer
+                | '\u{3005}' | '\u{3031}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' // Kana
+                | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' // Han
+                | '\u{ff66}'..='\u{ff9f}' | '\u{1b000}'..='\u{1b16f}' // Kana variants
+                | '\u{20000}'..='\u{2ffff}' | '\u{30000}'..='\u{323af}' // Han extensions
+        )
 }
 
 /// Trims the longest tail that could still grow into a marker: `"<|im"` is not
@@ -633,6 +702,36 @@ mod tests {
 
         assert!(!shown.starts_with(char::is_whitespace));
         assert_eq!(finished, "Добрый вечер.");
+    }
+
+    #[test]
+    fn unspaced_scripts_stream_with_one_grapheme_of_lookahead() {
+        for (pieces, shown, finished) in [
+            (["本", "日は", "晴れ。"], "本日は晴れ", "本日は晴れ。"),
+            (["今", "天天", "气好。"], "今天天气好", "今天天气好。"),
+            (["ส", "วั", "สดี"], "สวัส", "สวัสดี"),
+        ] {
+            assert_eq!(stream_of(&pieces), (shown.into(), finished.into()));
+        }
+    }
+
+    #[test]
+    fn unspaced_stream_preserves_graphemes_and_hides_split_markers() {
+        let mut stream = Stream::new();
+        assert_eq!(stream.push("は"), None);
+        assert_eq!(stream.push("\u{309a}"), None);
+        assert_eq!(stream.push("る<|im_"), Some("は\u{309a}".into()));
+        assert_eq!(stream.push("end|>"), None);
+        assert_eq!(stream.finish(), "は\u{309a}る");
+    }
+
+    #[test]
+    fn unspaced_text_does_not_release_partial_latin_words_or_surrounding_quotes() {
+        let mut stream = Stream::new();
+        assert_eq!(stream.push("\"新Mac"), Some("新".into()));
+        assert_eq!(stream.push("Book"), None);
+        assert_eq!(stream.push("です\" "), Some("MacBookで".into()));
+        assert_eq!(stream.finish(), "新MacBookです");
     }
 
     #[test]

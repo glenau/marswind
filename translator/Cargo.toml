@@ -1,6 +1,6 @@
 [package]
 name = "marswind-translator"
-version = "0.2.1"
+version = "0.2.2"
 description = "Translation worker for Marswind"
 authors = ["Gleb Naumov"]
 license = "MIT"
@@ -17,6 +17,7 @@ llama-cpp-2 = { version = "0.1.153", default-features = false, features = ["meta
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 self_cell = "1"
+unicode-segmentation = "1.13"
 
 [profile.dev]
 debug = "line-tables-only"

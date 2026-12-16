@@ -254,7 +254,7 @@ struct Recorder {
 
 struct Running {
     /// Platform capture handle. Dropping it tears down the OS resources.
-    _capture: platform::Capture,
+    _capture: Option<platform::Capture>,
     stop: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
     source_id: String,
@@ -265,13 +265,16 @@ struct Running {
 
 struct BufferedAudio {
     ring: AudioRing,
+    end_ms: Option<f64>,
     closed: bool,
+    test_pcm_finished: bool,
 }
 
 /// A separate feed per capture keeps a reader from seeing audio from a later run.
 struct AudioFeed {
     buffer: Mutex<BufferedAudio>,
     changed: Condvar,
+    test_pcm: Option<Vec<f32>>,
 }
 
 impl AudioFeed {
@@ -279,14 +282,21 @@ impl AudioFeed {
         Self {
             buffer: Mutex::new(BufferedAudio {
                 ring: AudioRing::new(capacity),
+                end_ms: None,
                 closed: false,
+                test_pcm_finished: false,
             }),
             changed: Condvar::new(),
+            test_pcm: None,
         }
     }
 
     fn push(&self, samples: &[f32]) {
-        self.buffer.lock().ring.push_slice(samples);
+        {
+            let mut buffer = self.buffer.lock();
+            buffer.ring.push_slice(samples);
+            buffer.end_ms = crate::perf::enabled().then(crate::perf::now_ms);
+        }
         self.changed.notify_all();
     }
 
@@ -303,6 +313,20 @@ pub struct AudioReader {
 }
 
 impl AudioReader {
+    pub(crate) fn is_test_pcm(&self) -> bool {
+        self.feed.test_pcm.is_some()
+    }
+
+    /// Estimates when the last sample read became available at the resampler
+    /// output, including when reading retained audio after a slow model load.
+    pub(crate) fn delivered_at_cursor_ms(&self) -> Option<f64> {
+        let buffer = self.feed.buffer.lock();
+        let behind = buffer.ring.end_position().saturating_sub(self.cursor);
+        buffer
+            .end_ms
+            .map(|latest| latest - behind as f64 * 1000.0 / f64::from(TARGET_SAMPLE_RATE))
+    }
+
     /// Appends samples from this capture. An empty read means the wait timed
     /// out; `None` means the pump stopped. Retained audio is read oldest first.
     pub fn read(
@@ -313,6 +337,24 @@ impl AudioReader {
     ) -> Option<(usize, u64)> {
         let feed = &self.feed;
         let mut buffer = feed.buffer.lock();
+        if let Some(samples) = &feed.test_pcm {
+            if buffer.closed {
+                return None;
+            }
+            let start = self.cursor as usize;
+            if start == samples.len() {
+                buffer.test_pcm_finished = true;
+                feed.changed.notify_all();
+                return None;
+            }
+            // Repeatable 50 ms deliveries decouple the ASR windows from
+            // scheduler jitter. Measure live wall latency through Core Audio.
+            let block = limit.min(TARGET_SAMPLE_RATE as usize / 20);
+            let end = (start + block).min(samples.len());
+            out.extend_from_slice(&samples[start..end]);
+            self.cursor = end as u64;
+            return Some((end - start, 0));
+        }
         let started = Instant::now();
         loop {
             if buffer.closed {
@@ -406,7 +448,7 @@ impl AudioEngine {
         );
 
         *running = Some(Running {
-            _capture: capture,
+            _capture: Some(capture),
             stop,
             pump: Some(pump),
             source_id: source_id.to_string(),
@@ -416,6 +458,53 @@ impl AudioEngine {
         });
 
         Ok(format)
+    }
+
+    /// Developer self-tests can feed 16 kHz mono PCM straight to ASR.
+    pub(crate) fn start_test_pcm(&self, samples: Vec<f32>) -> Result<CaptureFormat, AudioError> {
+        let mut running = self.running.lock();
+        if running.is_some() {
+            return Err(AudioError::AlreadyRunning);
+        }
+        self.dropped.store(0, Ordering::Relaxed);
+        self.downstream_dropped.store(0, Ordering::Relaxed);
+        let mut feed = AudioFeed::new(1);
+        feed.test_pcm = Some(samples);
+        let format = CaptureFormat {
+            sample_rate: TARGET_SAMPLE_RATE,
+            channels: 1,
+        };
+        *running = Some(Running {
+            _capture: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            pump: None,
+            source_id: "selftest-pcm".into(),
+            source_name: "PCM self-test".into(),
+            format,
+            feed: Arc::new(feed),
+        });
+        Ok(format)
+    }
+
+    pub(crate) fn wait_for_test_pcm(&self, timeout: Duration) -> bool {
+        let Some(feed) = self
+            .running
+            .lock()
+            .as_ref()
+            .map(|run| Arc::clone(&run.feed))
+        else {
+            return false;
+        };
+        let deadline = Instant::now() + timeout;
+        let mut buffer = feed.buffer.lock();
+        while !buffer.test_pcm_finished && !buffer.closed {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            feed.changed.wait_for(&mut buffer, remaining);
+        }
+        buffer.test_pcm_finished
     }
 
     pub fn stop(&self) -> Result<(), AudioError> {
@@ -738,6 +827,30 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         feed.close();
         assert_eq!(reader.read(4, Duration::ZERO, &mut out), None);
+    }
+
+    #[test]
+    fn fixture_pcm_uses_fixed_blocks_and_reports_end_of_input() {
+        let engine = AudioEngine::new();
+        let block = TARGET_SAMPLE_RATE as usize / 20;
+        let samples = vec![0.25; block + 1];
+        let format = engine.start_test_pcm(samples.clone()).unwrap();
+        let mut reader = engine.subscribe().unwrap();
+        let mut out = Vec::new();
+        assert_eq!(format.sample_rate, TARGET_SAMPLE_RATE);
+        assert_eq!(
+            reader.read(block * 2, Duration::ZERO, &mut out),
+            Some((block, 0))
+        );
+        assert_eq!(
+            reader.read(block * 2, Duration::ZERO, &mut out),
+            Some((1, 0))
+        );
+        assert!(!engine.wait_for_test_pcm(Duration::ZERO));
+        assert_eq!(reader.read(block * 2, Duration::ZERO, &mut out), None);
+        assert!(engine.wait_for_test_pcm(Duration::ZERO));
+        assert_eq!(out, samples);
+        engine.stop().unwrap();
     }
 
     #[test]

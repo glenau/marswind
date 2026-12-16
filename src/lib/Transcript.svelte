@@ -17,16 +17,19 @@
   import { fade } from "svelte/transition";
   import Icon from "./Icon.svelte";
   import { createCaptions, isIncomplete, isTranslated, translationOf } from "./captions.svelte";
+  import type { CaptionStage } from "./api";
   import type { Translate } from "./i18n";
 
   let {
     split = true,
+    visible = true,
     sourceName = "",
     targetName = "",
     t,
     onLines,
   }: {
     split?: boolean;
+    visible?: boolean;
     sourceName?: string;
     targetName?: string;
     t: Translate;
@@ -47,6 +50,7 @@
   /// stopped following at the exact moment they asked to start again.
   let jumping = false;
   let jumpEnds: ReturnType<typeof setTimeout> | undefined;
+  let followFrame: number | undefined;
 
   function onScroll() {
     if (!scroller || jumping) return;
@@ -72,14 +76,17 @@
   });
 
   function follow() {
-    if (!following) return;
+    if (!visible || !following || followFrame !== undefined) return;
     // On the frame, not on the microtask. A microtask runs before the engine
     // has laid the new caption out, so the scroll was measured against the
     // previous layout and the sticky heading above was moved against it too -
     // which is how a strip of the last frame's text ended up sitting above the
     // headings. A frame callback also collapses several arriving captions into
     // one scroll.
-    requestAnimationFrame(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
+    followFrame = requestAnimationFrame(() => {
+      followFrame = undefined;
+      if (visible && following) scroller?.scrollTo({ top: scroller.scrollHeight });
+    });
   }
 
   /** Back to the newest line, and following it again from then on.
@@ -97,9 +104,26 @@
     jumpEnds = setTimeout(() => (jumping = false), 800);
   }
 
-  onMount(() => captions.start());
+  function containsCaption(stage: CaptionStage, line: number): boolean {
+    if (!scroller) return false;
+    const selector = stage === "asr_draft" ? ".tentative" : stage === "asr_stable" ? ".source" : ".target";
+    const row = scroller.querySelector(`[data-caption-line="${line}"] ${selector}`);
+    if (!row) return false;
+    const area = scroller.getBoundingClientRect();
+    const caption = row.getBoundingClientRect();
+    const header = scroller.querySelector(".columns")?.getBoundingClientRect();
+    const top = Math.max(area.top, header?.bottom ?? area.top, 0);
+    return caption.height > 0 && caption.bottom > top
+      && caption.top < Math.min(area.bottom, window.innerHeight);
+  }
+
+  onMount(() => captions.start({
+    shown: (stage) => visible && (!stage?.startsWith("mt_") || split),
+    contains: containsCaption,
+  }));
   onDestroy(() => {
     captions.stop();
+    if (followFrame !== undefined) cancelAnimationFrame(followFrame);
     clearTimeout(jumpEnds);
   });
 
@@ -159,11 +183,9 @@
           {#each lines as line (line.id)}
             {@const translation = translationOf(line)}
             {@const settled = isTranslated(line)}
-            <article class="row">
+            <article class="row" data-caption-line={line.id}>
               <p class="source">
-                <!-- The space belongs to the expression: as markup between two
-                     tags it is trimmed away and the words run together. -->
-                {line.text}{#if line.tentative}<span class="tentative">{` ${line.tentative}`}</span
+                {line.text}{#if line.tentative}<span class="tentative">{`${line.text ? line.tentativeSeparator : ""}${line.tentative}`}</span
                   >{/if}
               </p>
 

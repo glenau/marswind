@@ -23,11 +23,12 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Listener, Manager};
 
-use crate::asr::{AsrConfig, AsrEngine};
+use crate::asr::{AsrConfig, AsrEngine, Caption};
 use crate::audio::{AudioEngine, TARGET_SAMPLE_RATE};
 use crate::history::recorder::Recorder;
 use crate::history::Meta;
 use crate::models::{catalog, ModelError, ModelStore};
+use crate::perf;
 use crate::translate::{language, Engine, TranslateConfig, TranslationEngine};
 
 /// One finished translation, with the two numbers that matter: when its first
@@ -45,7 +46,9 @@ fn median(values: &[u64]) -> u64 {
     }
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
-    sorted[sorted.len() / 2]
+    let upper = sorted.len() / 2;
+    let lower = (sorted.len() - 1) / 2;
+    sorted[lower] + (sorted[upper] - sorted[lower]) / 2
 }
 
 /// Keeps the recognition worker from consuming audio for a repeatable startup
@@ -90,7 +93,7 @@ pub fn spawn(app: AppHandle, mode: String) {
 fn dispatch(app: &AppHandle, mode: &str) -> Result<(), String> {
     let (kind, argument) = match mode.split_once(':') {
         Some(parts) => parts,
-        None if mode == "list" => ("list", ""),
+        None if matches!(mode, "list" | "mt-restart") => (mode, ""),
         None => ("capture", mode),
     };
     match kind {
@@ -100,9 +103,67 @@ fn dispatch(app: &AppHandle, mode: &str) -> Result<(), String> {
         "retry-download" => retry_download(app, argument),
         "asr" => transcribe(app, parse_seconds(argument)?, false),
         "pipeline" => transcribe(app, parse_seconds(argument)?, true),
+        "mt-restart" => translation_restart(app),
         "quit" => quit_while_running(app, parse_seconds(argument)?),
         other => Err(format!("unknown self-test mode '{other}'")),
     }
+}
+
+fn translation_restart(app: &AppHandle) -> Result<(), String> {
+    let translation = app.state::<TranslationEngine>();
+    let store = app.state::<Arc<ModelStore>>();
+    let config = benchmark_translation_config(&store)?;
+    let (finished, replies) = crossbeam_channel::bounded(2);
+    let listener = app.listen("translate://line", move |event| {
+        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+            let _ = finished.try_send(payload);
+        }
+    });
+    let result = (|| {
+        let mut results = Vec::new();
+        for line in 0..2 {
+            let (send, receive) = crossbeam_channel::bounded(1);
+            let started = Instant::now();
+            translation
+                .start(app.clone(), receive, config.clone())
+                .map_err(|error| error.to_string())?;
+            send.send(Caption {
+                line,
+                seq: 0,
+                text: "The meeting starts at eleven forty on Thursday.".into(),
+                queued_at: Instant::now(),
+                timing: None,
+            })
+            .map_err(|error| error.to_string())?;
+            let reply = replies
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|error| format!("translation restart {line}: {error}"))?;
+            if reply["line"].as_u64() != Some(line) {
+                return Err(format!(
+                    "unexpected translation from a previous session on run {line}"
+                ));
+            }
+            let text = reply["text"].as_str().filter(|text| !text.is_empty());
+            results.push(
+                text.ok_or("translation restart returned empty text")?
+                    .to_owned(),
+            );
+            println!(
+                "SELFTEST translation restart run={} start_to_final_ms={}",
+                line + 1,
+                started.elapsed().as_millis()
+            );
+            translation.stop().map_err(|error| error.to_string())?;
+        }
+        if results[0] != results[1] {
+            return Err("translation changed between identical fresh sessions".into());
+        }
+        println!("SELFTEST PASS");
+        Ok(())
+    })();
+    translation.shutdown();
+    app.unlisten(listener);
+    result
 }
 
 fn parse_seconds(value: &str) -> Result<f32, String> {
@@ -226,8 +287,24 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
         .installed_path(catalog::VAD_MODEL_ID)
         .map_err(|e| e.to_string())?;
 
-    let source = source_from_env();
-    let model_for_history = model_id.clone();
+    let pcm = std::env::var_os("MARSWIND_SELFTEST_PCM")
+        .map(PathBuf::from)
+        .map(|path| read_fixture_pcm(&path))
+        .transpose()?;
+    let is_pcm = pcm.is_some();
+    let source = if is_pcm {
+        "pcm".into()
+    } else {
+        source_from_env()
+    };
+    let spoken_language =
+        std::env::var("MARSWIND_SELFTEST_LANGUAGE").unwrap_or_else(|_| "en".into());
+    let mut meta = Meta {
+        source: source.clone(),
+        asr_model: model_id.clone(),
+        spoken_language: spoken_language.clone(),
+        ..Meta::default()
+    };
     println!("SELFTEST asr source={source} model={model_id} seconds={seconds}");
 
     // Collected from the transcript events the UI also consumes, so this checks
@@ -235,6 +312,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     let phrases = Arc::new(Mutex::new(Vec::<String>::new()));
     let updates = Arc::new(AtomicU64::new(0));
     let slowest = Arc::new(AtomicU64::new(0));
+    let expected_segments = Arc::new(AtomicU64::new(0));
     // Set once playback starts, so every caption can be timed against the audio
     // that produced it.
     let playback_start: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -243,6 +321,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
         let phrases = Arc::clone(&phrases);
         let updates = Arc::clone(&updates);
         let slowest = Arc::clone(&slowest);
+        let expected_segments = Arc::clone(&expected_segments);
         let playback_start = Arc::clone(&playback_start);
         app.listen("asr://transcript", move |event| {
             let elapsed = playback_start
@@ -259,8 +338,16 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
             let text = payload["text"].as_str().unwrap_or_default();
             let tentative = payload["tentative"].as_str().unwrap_or_default();
+            if !tentative.trim().is_empty() {
+                trace_event("asr_draft", &payload);
+            }
+            if !text.trim().is_empty() {
+                trace_event("asr_stable", &payload);
+            }
 
             if payload["final"].as_bool().unwrap_or(false) {
+                expected_segments
+                    .fetch_add(payload["segments"].as_u64().unwrap_or(0), Ordering::Relaxed);
                 println!("SELFTEST phrase t={elapsed:.2} [{inference} ms] {text}");
                 phrases.lock().push(text.to_string());
             } else if !text.is_empty() || !tentative.is_empty() {
@@ -270,7 +357,12 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     }
 
     let translations = Arc::new(Mutex::new(Vec::<Translated>::new()));
+    let skipped = Arc::new(AtomicU64::new(0));
     if with_translation {
+        let skipped = Arc::clone(&skipped);
+        app.listen("translate://skipped", move |_| {
+            skipped.fetch_add(1, Ordering::Relaxed);
+        });
         // The first word of a translation is when the reader stops waiting, so
         // it is timed separately from the finished sentence.
         let started_lines = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
@@ -283,6 +375,10 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
                 };
                 let line = payload["line"].as_u64().unwrap_or(0);
                 let seq = payload["seq"].as_u64().unwrap_or(0);
+                let text = payload["text"].as_str().unwrap_or_default();
+                if text.trim().is_empty() {
+                    return;
+                }
                 let mut started_lines = started_lines.lock();
                 if started_lines.contains(&(line, seq)) {
                     return;
@@ -293,7 +389,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
                     .lock()
                     .map(|start| start.elapsed().as_secs_f32())
                     .unwrap_or(0.0);
-                let text = payload["text"].as_str().unwrap_or_default();
+                trace_event("mt_first", &payload);
                 println!("SELFTEST translating t={elapsed:.2} line={line}.{seq} {text}");
             });
         }
@@ -314,6 +410,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
             let text = payload["text"].as_str().unwrap_or_default().to_string();
             let ms = payload["translationMs"].as_u64().unwrap_or(0);
             let first_word_ms = payload["firstWordMs"].as_u64().unwrap_or(0);
+            trace_event("mt_final", &payload);
             println!(
                 "SELFTEST translated t={elapsed:.2} line={line}.{seq} [{first_word_ms} ms to first word, {ms} ms total] {source}  ->  {text}"
             );
@@ -326,9 +423,11 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     }
 
     let capture_started = Instant::now();
-    let format = audio
-        .start(app.clone(), &source)
-        .map_err(|e| e.to_string())?;
+    let format = match pcm {
+        Some(samples) => audio.start_test_pcm(samples),
+        None => audio.start(app.clone(), &source),
+    }
+    .map_err(|e| e.to_string())?;
     println!(
         "SELFTEST capture startup start_ms={} sample_rate={} channels={}",
         capture_started.elapsed().as_millis(),
@@ -338,31 +437,15 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
     if with_translation {
         let translation = app.state::<TranslationEngine>();
-        let mt_model_id = std::env::var("MARSWIND_SELFTEST_MT_MODEL").unwrap_or_else(|_| {
-            catalog::recommended_mt(crate::models::total_memory_bytes()).into()
-        });
-        let mt_model_path =
-            benchmark_model_path(&store, &mt_model_id, "MARSWIND_SELFTEST_MT_MODEL_PATH")?;
-        let target_code =
-            std::env::var("MARSWIND_SELFTEST_TARGET").unwrap_or_else(|_| "ru".to_string());
-        let target = *language::find(&target_code)
-            .ok_or_else(|| format!("unknown target language '{target_code}'"))?;
-
+        let config = benchmark_translation_config(&store)?;
+        meta.mt_model = config.model_id.clone();
+        meta.target_language = config.target.code.into();
         println!(
-            "SELFTEST translate model={mt_model_id} target={}",
-            target.code
+            "SELFTEST translate model={} target={}",
+            config.model_id, config.target.code
         );
         translation
-            .start(
-                app.clone(),
-                asr.subscribe(),
-                TranslateConfig {
-                    engine: Engine::Llm,
-                    model_path: mt_model_path,
-                    model_id: mt_model_id,
-                    target,
-                },
-            )
+            .start(app.clone(), asr.subscribe(), config)
             .map_err(|e| e.to_string())?;
     }
 
@@ -370,19 +453,14 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
     // rather than leaving it to be discovered broken by a user.
     let recorder = app.state::<Recorder>();
     let session = recorder
-        .start(
-            app,
-            "self-test".to_string(),
-            Meta {
-                source: source.clone(),
-                asr_model: model_for_history.clone(),
-                spoken_language: "en".into(),
-                ..Meta::default()
-            },
-        )
+        .start(app, "self-test".to_string(), meta)
         .map_err(|e| e.to_string())?;
     println!("SELFTEST session {session}");
 
+    if is_pcm {
+        println!("SELFTEST unpaced PCM");
+        *playback_start.lock() = Some(Instant::now());
+    }
     asr.start(
         app.clone(),
         audio.subscribe().map_err(|e| e.to_string())?,
@@ -390,9 +468,7 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
             model_path,
             vad_model_path,
             model_id,
-            language: std::env::var("MARSWIND_SELFTEST_LANGUAGE")
-                .ok()
-                .or_else(|| Some("en".to_string())),
+            language: Some(spoken_language),
             use_prompt: std::env::var("MARSWIND_SELFTEST_NO_PROMPT").is_err(),
         },
     )
@@ -400,20 +476,42 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
     // Playing the reference audio from here means the clock starts at a known
     // instant, which is what makes the reported lag meaningful.
-    let mut playback = start_playback()?;
-    if playback.is_some() {
-        *playback_start.lock() = Some(Instant::now());
-    }
-
-    std::thread::sleep(Duration::from_secs_f32(seconds));
-    if let Some(child) = playback.as_mut() {
-        let _ = child.kill();
+    if is_pcm {
+        let timeout = Duration::from_secs_f32(seconds + 10.0);
+        if !audio.wait_for_test_pcm(timeout) {
+            return Err("recognition did not drain the PCM fixture".into());
+        }
+    } else {
+        let mut playback = start_playback()?;
+        if playback.is_some() {
+            *playback_start.lock() = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_secs_f32(seconds));
+        if let Some(child) = playback.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     if with_translation {
-        // Give the last caption time to come back translated.
-        std::thread::sleep(Duration::from_secs(5));
+        if is_pcm {
+            let expected = expected_segments.load(Ordering::Relaxed);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while (translations.lock().len() as u64 + skipped.load(Ordering::Relaxed)) < expected {
+                if Instant::now() >= deadline {
+                    return Err("translation did not drain the PCM fixture".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            // Give the last caption time to come back translated.
+            std::thread::sleep(Duration::from_secs(5));
+        }
         let _ = app.state::<TranslationEngine>().stop();
+        println!(
+            "SELFTEST translation skips={}",
+            skipped.load(Ordering::Relaxed)
+        );
     }
     let _ = asr.stop();
     let _ = audio.stop();
@@ -470,6 +568,54 @@ fn transcribe(app: &AppHandle, seconds: f32, with_translation: bool) -> Result<(
 
     println!("SELFTEST PASS");
     Ok(())
+}
+
+fn trace_event(stage: &str, payload: &serde_json::Value) {
+    if let Some(timing) = payload.get("timing") {
+        perf::print_record(
+            "event",
+            &serde_json::json!({
+                "stage": stage,
+                "line": payload["line"],
+                "seq": payload["seq"],
+                "timing": timing,
+            }),
+        );
+    }
+}
+
+fn read_fixture_pcm(path: &std::path::Path) -> Result<Vec<f32>, String> {
+    let mut wave = hound::WavReader::open(path).map_err(|error| error.to_string())?;
+    let format = wave.spec();
+    if format.channels != 1
+        || format.sample_rate != TARGET_SAMPLE_RATE
+        || format.bits_per_sample != 16
+        || format.sample_format != hound::SampleFormat::Int
+    {
+        return Err("PCM replay needs a mono, signed 16-bit, 16 kHz WAV file".into());
+    }
+    let mut samples = wave
+        .samples::<i16>()
+        .map(|sample| sample.map(|sample| f32::from(sample) / 32768.0))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    samples.resize(samples.len() + 2 * TARGET_SAMPLE_RATE as usize, 0.0);
+    Ok(samples)
+}
+
+fn benchmark_translation_config(store: &ModelStore) -> Result<TranslateConfig, String> {
+    let model_id = std::env::var("MARSWIND_SELFTEST_MT_MODEL")
+        .unwrap_or_else(|_| catalog::recommended_mt(crate::models::total_memory_bytes()).into());
+    let model_path = benchmark_model_path(store, &model_id, "MARSWIND_SELFTEST_MT_MODEL_PATH")?;
+    let target_code = std::env::var("MARSWIND_SELFTEST_TARGET").unwrap_or_else(|_| "ru".into());
+    let target = *language::find(&target_code)
+        .ok_or_else(|| format!("unknown target language '{target_code}'"))?;
+    Ok(TranslateConfig {
+        engine: Engine::Llm,
+        model_path,
+        model_id,
+        target,
+    })
 }
 
 /// Benchmark compatible weights before deciding whether to add them to the

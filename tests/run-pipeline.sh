@@ -12,7 +12,7 @@
 #
 # Usage: tests/run-pipeline.sh [--model ID] [--mt-model ID] [--runs N]
 #                              [--label NAME] [--out DIR] [--fixtures DIR]
-#                              [--asr-only] [--profile] [name ...]
+#                              [--asr-only] [--profile] [--pcm] [name ...]
 
 set -uo pipefail
 
@@ -26,6 +26,7 @@ OUT=""
 FIXTURES=tests/fixtures
 MODE=pipeline
 PROFILE=0
+PCM=0
 names=()
 
 while [ $# -gt 0 ]; do
@@ -38,6 +39,7 @@ while [ $# -gt 0 ]; do
 	--fixtures) FIXTURES=$2; shift 2 ;;
 	--asr-only) MODE=asr; shift ;;
 	--profile) PROFILE=1; shift ;;
+	--pcm) PCM=1; shift ;;
 	*) names+=("$1"); shift ;;
 	esac
 done
@@ -103,13 +105,16 @@ with wave.open(sys.argv[1]) as w:
 		if [ "$PROFILE" -eq 1 ]; then
 			launcher=(python3 tests/profile-pipeline.py "$result.profile" "$audio" "$BIN")
 		fi
+		input=("MARSWIND_SELFTEST_PLAY=$audio")
+		if [ "$PCM" -eq 1 ]; then
+			input=("MARSWIND_SELFTEST_PCM=$audio")
+		fi
 		MARSWIND_SELFTEST="$MODE:$seconds" \
 			MARSWIND_SELFTEST_MODEL="$MODEL" \
 			MARSWIND_SELFTEST_MT_MODEL="$MT_MODEL" \
-			MARSWIND_SELFTEST_PLAY="$audio" \
 			MARSWIND_SELFTEST_PROFILE="$PROFILE" \
 			MARSWIND_SELFTEST_HISTORY_DIR="${MARSWIND_SELFTEST_HISTORY_DIR:-$OUT/history}" \
-			"${launcher[@]}" >"$log" 2>&1 || app_status=$?
+			env -u MARSWIND_SELFTEST_PLAY -u MARSWIND_SELFTEST_PCM "${input[@]}" "${launcher[@]}" >"$log" 2>&1 || app_status=$?
 		if [ "$app_status" -ne 0 ] || ! grep -Fxq 'SELFTEST PASS' "$log"; then
 			echo "$name run $run: self-test failed (exit $app_status, see $log)" >&2
 			failures=$((failures + 1))

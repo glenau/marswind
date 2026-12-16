@@ -319,6 +319,7 @@
     <Transcript
       bind:this={transcript}
       {split}
+      visible={view === "transcript"}
       {sourceName}
       {targetName}
       {t}

@@ -9,15 +9,13 @@ change is judged: the same clips, before and after.
 import glob
 import json
 import os
+import statistics
 import sys
 
 
 def median(values):
     values = [v for v in values if v is not None]
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[len(ordered) // 2]
+    return statistics.median(values) if values else None
 
 
 def load(directory):
@@ -120,6 +118,15 @@ def main():
             print(f"  Dropped samples: {capture_loss} at capture, {downstream_samples} at 16 kHz")
         elif downstream_blocks is not None:
             print(f"  Dropped audio: {capture_loss} capture samples, {downstream_blocks} downstream blocks")
+        for key, description in (
+            ("audio_to_mt_queued", "Source end to queued translation"),
+            ("audio_to_mt_first_event", "Source end to first translation event"),
+            ("audio_to_mt_first_frame", "Source end to first translation frame estimate"),
+        ):
+            p50 = median([score.get(f"{key}_p50_ms") for score in scores])
+            p95 = median([score.get(f"{key}_p95_ms") for score in scores])
+            if p50 is not None and p95 is not None:
+                print(f"  {description}, median run p50/p95 {p50:.0f}/{p95:.0f} ms")
     return int(failed)
 
 
